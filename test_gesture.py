@@ -92,4 +92,19 @@ for _ in range(100):
     time.sleep(0.1)
 assert not e.running
 
+# --- GUI smoke: start, engine error resets the button (temp settings, never the real config) ---
+import gui
+class Stub:
+    def __init__(self, s, record=None): self.running, self.preview, self.status, self.error, self.calls = False, None, "", None, []
+    def start(self): self.running = True
+    def stop(self): self.running = False
+    def __getattr__(self, n): return lambda *a: self.calls.append(n)
+with tempfile.TemporaryDirectory() as d:
+    app = gui.App(engine_factory=Stub, settings_path=Path(d) / "settings.json")
+    app.update()
+    app.toggle_run(); assert app.engine.running
+    app.engine.error = "Camera 0 gave no picture."; app.poll()
+    assert not app.engine.running and app.start_label() == "START"
+    app.destroy()
+
 print("ok")
