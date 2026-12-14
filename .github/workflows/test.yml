@@ -21,16 +21,16 @@ jobs:
       - name: smoke
         run: |
           python -c "
-          import numpy as np, mediapipe as mp, goku
+          import numpy as np, mediapipe as mp, g2g
           from mediapipe.tasks.python import BaseOptions, vision
-          m = goku.MODELS
+          m = g2g.MODELS
           v = vision.RunningMode.VIDEO
           img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.zeros((360, 640, 3), np.uint8))
           vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(m / 'hand_landmarker.task')), running_mode=v)).detect_for_video(img, 1)
           vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(base_options=BaseOptions(model_asset_path=str(m / 'blaze_face_short_range.tflite')), running_mode=v)).detect_for_video(img, 1)
           vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(base_options=BaseOptions(model_asset_path=str(m / 'selfie_segmenter.tflite')), running_mode=v, output_confidence_masks=True)).segment_for_video(img, 1)
-          goku.make_sound(goku.SOUND)
-          goku.play_sound()
-          goku.open_camera(0).release()
+          g2g.make_sound(g2g.SOUND)
+          g2g.play_sound()
+          g2g.open_camera(0).release()
           print('smoke ok')
           "

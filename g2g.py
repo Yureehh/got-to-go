@@ -1,14 +1,15 @@
 """Sorry, They Need Me: two fingers on your forehead -> you vanish from Teams via OBS Virtual Camera.
 
-Usage: python goku.py --cams              (shows every camera with its number)
-       python goku.py N                   (uses camera N, default 0; B captures the empty room)
-       python goku.py N --bg image.png    (replaces the background with an image, like Teams does)
-       python goku.py N --bg              (uses the backgrounds/ pool; N key = next)
+Usage: python g2g.py --cams              (shows every camera with its number)
+       python g2g.py N                   (uses camera N, default 0; B captures the empty room)
+       python g2g.py N --bg image.png    (replaces the background with an image, like Teams does)
+       python g2g.py N --bg              (uses the backgrounds/ pool; N key = next)
 Keys (debug window focused): B = capture background, Space = manual teleport, N = next background, Q = quit.
 Sound: plays teleport.mp3/.m4a if present, else teleport.wav (generated on first run).
 """
 import argparse
 import contextlib
+import json
 import math
 import os
 import shutil
@@ -36,7 +37,41 @@ DETECT_W = 640        # MediaPipe runs on frames this wide
 BG_FRAMES = 30        # frames for the background median
 BG_COUNTDOWN_S = 5
 
-MODELS = Path(__file__).parent / "models"
+
+
+def resource(rel):
+    base = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).parent
+    return base / rel
+
+
+def config_dir():
+    if sys.platform == "darwin":
+        d = Path.home() / "Library/Application Support/g2g"
+    elif sys.platform == "win32":
+        d = Path(os.environ.get("APPDATA", Path.home())) / "g2g"
+    else:
+        d = Path.home() / ".config/g2g"
+    for sub in ("backgrounds", "sounds"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    return d
+
+
+DEFAULTS = {"effect": "transmission", "camera": 0, "mode": "room", "bg": "", "sound": True}
+
+
+def load_settings(path=None):
+    try:
+        saved = json.loads((path or config_dir() / "settings.json").read_text())
+        return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+    except (OSError, ValueError, AttributeError):  # missing, bad JSON, or not an object
+        return dict(DEFAULTS)
+
+
+def save_settings(s, path=None):
+    (path or config_dir() / "settings.json").write_text(json.dumps(s, indent=2))
+
+
+MODELS = resource("models")
 SOUND = Path(__file__).parent / "teleport.wav"
 WRIST, INDEX_PIP, INDEX_TIP, MIDDLE_PIP, MIDDLE_TIP = 0, 6, 8, 10, 12
 RING_PIP, RING_TIP, PINKY_PIP, PINKY_TIP = 14, 16, 18, 20
@@ -238,7 +273,7 @@ def show_cams():
             shots.append(f)
     if not shots:
         raise SystemExit("No cameras readable. " + CAM_HELP)
-    name = "pick a camera, then: python goku.py N   (any key closes)"
+    name = "pick a camera, then: python g2g.py N   (any key closes)"
     cv2.imshow(name, np.hstack(shots))
     while cv2.waitKey(100) == -1 and not window_closed(name):
         pass
@@ -336,7 +371,7 @@ def main(camera, bg_image, record=None):
         hand_3d = [[(l.x, l.y, l.z) for l in hl] for hl in hr.hand_world_landmarks]
         fails = [gesture_fail(p, face, w) for p, w in zip(hand_pts, hand_3d)] if face else []
         active = None in fails
-        why = "GOKU!" if active else (fails[0] if fails else ("no face" if face is None else "no hand"))
+        why = "GO!" if active else (fails[0] if fails else ("no face" if face is None else "no hand"))
         live = frame
         if segmenter:
             bg = next_bg()
@@ -395,12 +430,12 @@ def main(camera, bg_image, record=None):
         cv2.putText(dbg, msg, (10, 50), 0, 0.6, (255, 255, 255), 2)
         cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
         cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
-        cv2.imshow("goku debug", dbg)
+        cv2.imshow("g2g", dbg)
         if rec:
             rec[0].write(out)
             rec[1].write(dbg)
             rec_n += 1
-        if window_closed("goku debug"):  # red button
+        if window_closed("g2g"):  # red button
             break
 
     if rec:

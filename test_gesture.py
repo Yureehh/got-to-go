@@ -3,7 +3,7 @@ import numpy as np
 import tempfile, wave
 from pathlib import Path
 
-from goku import GestureArm, composite, effect, gesture_fail, is_goku, make_sound
+from g2g import GestureArm, composite, effect, gesture_fail, is_goku, make_sound
 
 # --- GestureArm: holding fires once, release + cooldown re-arms ---
 arm = GestureArm()
@@ -71,5 +71,18 @@ with tempfile.TemporaryDirectory() as d:
     make_sound(Path(d) / "t.wav")
     with wave.open(str(Path(d) / "t.wav")) as w:
         assert abs(w.getnframes() / w.getframerate() - 0.35) < 0.01
+
+# --- settings: defaults, corrupt file, unknown keys dropped, round trip ---
+from g2g import DEFAULTS, load_settings, save_settings
+with tempfile.TemporaryDirectory() as d:
+    p = Path(d) / "settings.json"
+    assert load_settings(p) == DEFAULTS                         # missing
+    p.write_text("{nope")
+    assert load_settings(p) == DEFAULTS                         # corrupt
+    p.write_text('{"effect": "crows", "old_key": 1}')
+    s = load_settings(p)
+    assert s["effect"] == "crows" and "old_key" not in s and s["camera"] == 0
+    save_settings({**DEFAULTS, "camera": 2}, p)
+    assert load_settings(p)["camera"] == 2
 
 print("ok")
