@@ -19,4 +19,19 @@ for name, e in EFFECTS.items():
         e.sound(Path(d) / "s.wav")
         with wave.open(str(Path(d) / "s.wav")) as w:
             assert w.getframerate() == 44100 and w.getsampwidth() == 2 and w.getnframes() > 0, name
+
+from g2g import Teleport, load_settings, can_toggle
+tp = Teleport(np.random.default_rng(1))
+used = tp.toggle(RANDOM, 0.0)
+assert used in EFFECTS and tp.state == "VANISHING"
+assert tp.toggle("crows", 0.01) is None                    # mid-animation: ignored
+assert np.array_equal(tp.frame(live, bg, person, 5.0), bg) and tp.state == "INVISIBLE"
+assert tp.toggle(RANDOM, 6.0) == used                      # comes back the same way
+tp.frame(live, bg, person, 9.0)
+assert tp.state == "VISIBLE"
+assert np.array_equal(tp.frame(live, bg, person, 10.0), live)
+with tempfile.TemporaryDirectory() as d:
+    p = Path(d) / "s.json"; p.write_text('{"effect": "kamehameha"}')
+    assert load_settings(p)["effect"] == "transmission"
+assert can_toggle(None) and can_toggle(bg) is None
 print("ok")

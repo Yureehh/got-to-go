@@ -5,7 +5,7 @@ Usage: python g2g.py --cams              (shows every camera with its number)
        python g2g.py N --bg image.png    (replaces the background with an image, like Teams does)
        python g2g.py N --bg              (uses the backgrounds/ pool; N key = next)
 Keys (debug window focused): B = capture background, Space = manual teleport, N = next background, Q = quit.
-Sound: plays teleport.mp3/.m4a if present, else teleport.wav (generated on first run).
+Sound: config folder sounds/<effect>.mp3|m4a|wav if present, else generated on first use.
 """
 import argparse
 import contextlib
@@ -21,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from effects import EFFECTS
+from effects import EFFECTS, RANDOM
 
 # --- calibration knobs (all distances relative to face width) ---
 HOLD_S = 0.5          # gesture must be held this long
@@ -62,7 +62,10 @@ DEFAULTS = {"effect": "transmission", "camera": 0, "mode": "room", "bg": "", "so
 def load_settings(path=None):
     try:
         saved = json.loads((path or config_dir() / "settings.json").read_text())
-        return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+        s = {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+        if s["effect"] not in EFFECTS and s["effect"] != RANDOM:
+            s["effect"] = "transmission"
+        return s
     except (OSError, ValueError, AttributeError):  # missing, bad JSON, or not an object
         return dict(DEFAULTS)
 
@@ -72,7 +75,6 @@ def save_settings(s, path=None):
 
 
 MODELS = resource("models")
-SOUND = Path(__file__).parent / "teleport.wav"
 WRIST, INDEX_PIP, INDEX_TIP, MIDDLE_PIP, MIDDLE_TIP = 0, 6, 8, 10, 12
 RING_PIP, RING_TIP, PINKY_PIP, PINKY_TIP = 14, 16, 18, 20
 
@@ -152,10 +154,18 @@ def composite(frame, bg, person):
     return (frame * m + bg * (1 - m)).astype(np.uint8)
 
 
-def play_sound():
+def sound_path(effect_id):
+    """Your own mp3/m4a/wav in config_dir()/sounds wins; else the effect's generated wav."""
+    d = config_dir() / "sounds"
+    for ext in ("mp3", "m4a", "wav"):
+        if (d / f"{effect_id}.{ext}").exists():
+            return d / f"{effect_id}.{ext}"
+    EFFECTS[effect_id].sound(d / f"{effect_id}.wav")
+    return d / f"{effect_id}.wav"
+
+
+def play_sound(path):
     """Plays on your speakers; the call hears it only if your mic picks it up."""
-    own = [f for f in (SOUND.with_suffix(e) for e in (".mp3", ".m4a")) if f.exists()]
-    path = own[0] if own else SOUND  # your own clip wins over the generated one
     if sys.platform == "darwin":
         subprocess.Popen(["afplay", str(path)])
     elif sys.platform == "win32":
@@ -166,6 +176,42 @@ def play_sound():
         mci("play teleport", None, 0, None)
     elif shutil.which("paplay"):
         subprocess.Popen(["paplay", str(path)])
+
+
+def can_toggle(bg):
+    return None if bg is not None else "No background yet: press B and leave the frame."
+
+
+class Teleport:
+    """VISIBLE -> VANISHING -> INVISIBLE -> APPEARING -> VISIBLE, driven by toggle() and frame()."""
+
+    def __init__(self, rng=None):
+        self.rng = rng or np.random.default_rng()
+        self.state, self.used, self.t0 = "VISIBLE", None, 0.0
+
+    def toggle(self, effect_id, now):
+        if self.state not in ("VISIBLE", "INVISIBLE"):
+            return None
+        if self.state == "VISIBLE":
+            self.used = effect_id if effect_id != RANDOM else str(self.rng.choice(list(EFFECTS)))
+            self.state = "VANISHING"
+        else:
+            self.state = "APPEARING"
+        self.t0 = now
+        return self.used
+
+    def frame(self, live, bg, mask, now):
+        if self.state == "VISIBLE":
+            return live
+        if self.state == "INVISIBLE":
+            return bg
+        fx = EFFECTS[self.used]
+        t = min(1.0, (now - self.t0) / fx.duration)
+        vanishing = self.state == "VANISHING"
+        out = fx.fn(live, bg, mask, t if vanishing else 1 - t)
+        if t >= 1:
+            self.state = "INVISIBLE" if vanishing else "VISIBLE"
+        return out
 
 
 CAM_HELP = ("Check that the app running Python has camera access (macOS: Privacy & Security -> Camera; "
@@ -247,8 +293,6 @@ def main(camera, bg_image, record=None):
     import pyvirtualcam
     from mediapipe.tasks.python import BaseOptions, vision
 
-    if not SOUND.exists():
-        EFFECTS["transmission"].sound(SOUND)
     video = vision.RunningMode.VIDEO
     print("Loading models...")
     with quiet_stderr():
@@ -272,7 +316,6 @@ def main(camera, bg_image, record=None):
         raise SystemExit(f"Camera {camera} gave no picture. " + CAM_HELP)
     H, W = frame.shape[:2]
     mask = np.ones((H, W), np.float32)  # full frame until the segmenter always runs
-    fx = EFFECTS["transmission"]
     try:
         cam = pyvirtualcam.Camera(W, H, 30, fmt=pyvirtualcam.PixelFormat.BGR)
         print(f"Sending {W}x{H} to {cam.device}")
@@ -299,7 +342,7 @@ def main(camera, bg_image, record=None):
         next_bg = load_bg(pool[0], (W, H))
         print(f"Background: {pool[0].name}" + (f"  (N = next, {len(pool)} in pool)" if len(pool) > 1 else ""))
     bg_at, samples = None, []
-    state, t0 = "VISIBLE", 0.0
+    tp = Teleport()
     face = None
     start = time.monotonic()
     last_ts = -1
@@ -352,27 +395,15 @@ def main(camera, bg_image, record=None):
             print(f"Background: {pool[pick].name}")
         if key == ord("b") and not segmenter:
             bg_at, samples = now + BG_COUNTDOWN_S, []
-        if (fire or key == ord(" ")) and bg is not None and state in ("VISIBLE", "INVISIBLE"):
-            state, t0 = ("VANISHING" if state == "VISIBLE" else "APPEARING"), now
-            play_sound()
-            print(f"{now - start:7.1f}s {state} ({'gesture' if fire else 'key'})")
-        elif (fire or key == ord(" ")) and bg is None:
-            print("Gesture recognised, but there's no background yet: press B and leave the frame.")
+        if fire or key == ord(" "):
+            if (msg := can_toggle(bg)):
+                print(msg)
+            elif (used := tp.toggle("transmission", now)):
+                play_sound(sound_path(used))
+                print(f"{now - start:7.1f}s {tp.state} ({'gesture' if fire else 'key'})")
 
         # output frame
-        t = min(1.0, (now - t0) / fx.duration)
-        if state == "VANISHING":
-            out = fx.fn(live, bg, mask, t)
-            if t >= 1:
-                state = "INVISIBLE"
-        elif state == "APPEARING":
-            out = fx.fn(live, bg, mask, 1 - t)
-            if t >= 1:
-                state = "VISIBLE"
-        elif state == "INVISIBLE":
-            out = bg
-        else:
-            out = live
+        out = tp.frame(live, bg, mask, now)
         if cam:
             cam.send(out)
 
@@ -391,7 +422,7 @@ def main(camera, bg_image, record=None):
             msg = f"Leave the frame! {left:.1f}s" if left > 0 else f"Capturing {len(samples)}/{BG_FRAMES}"
         else:
             msg = "B: capture background" if bg is None else "Space / gesture: teleport"
-        cv2.putText(dbg, f"{state}  {fps:.0f} fps  {'cam' if cam else 'NO CAM'}", (10, 25), 0, 0.6, (255, 255, 255), 2)
+        cv2.putText(dbg, f"{tp.state}  {fps:.0f} fps  {'cam' if cam else 'NO CAM'}", (10, 25), 0, 0.6, (255, 255, 255), 2)
         cv2.putText(dbg, msg, (10, 50), 0, 0.6, (255, 255, 255), 2)
         cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
         cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
