@@ -118,8 +118,10 @@ class App(tk.Tk):
         self.sound = tk.BooleanVar(value=self.s["sound"])
         ttk.Checkbutton(extras, text="♪ Sound", variable=self.sound, command=self.on_sound,
                         style="Toolbutton", takefocus=0).pack(side="left")
-        ttk.Button(extras, text="Capture room (B)", takefocus=0,
-                   command=lambda: self.engine and self.on and self.engine.capture_room()).pack(side="right")
+        self.capture = ttk.Button(extras, text="Capture room (B)", takefocus=0,
+                                  command=lambda: self.engine and self.on and self.engine.capture_room())
+        self.capture.pack(side="right")
+        self.sync_capture()
 
         self.button = ttk.Button(f, style="Start.TButton", command=self.toggle_run, takefocus=0)
         self.button.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(16, 0))
@@ -144,6 +146,10 @@ class App(tk.Tk):
     def on_mode(self):
         self.s["mode"] = self.mode.get()
         self.save()
+        self.sync_capture()
+
+    def sync_capture(self):  # the engine ignores B in bg mode too
+        self.capture.state(["disabled" if self.mode.get() == "bg" else "!disabled"])
 
     def on_sound(self):
         self.s["sound"] = self.sound.get()
@@ -167,6 +173,7 @@ class App(tk.Tk):
         if p:  # empty = dialog cancelled
             self.s["bg"], self.s["mode"] = p, "bg"
             self.mode.set("bg")
+            self.sync_capture()
             self.save()
             self.show_bg()
 
@@ -177,7 +184,12 @@ class App(tk.Tk):
         self.cams = list_cameras()
         if not self.cams:
             self.camera.set("No camera found")
-            self.say("No camera found. " + "Check camera access and that no other app is using it.", error=True)
+            self.tries = getattr(self, "tries", 0) + 1
+            if self.tries < 10:  # macOS: the first open only triggers the permission prompt
+                self.say("Waiting for camera access… (allow it if asked)")
+                self.after(3000, self.find_cameras)
+            else:
+                self.say("No camera found. Check camera access and that no other app is using it.", error=True)
             return
         if self.s["camera"] not in self.cams:
             self.s["camera"] = self.cams[0]

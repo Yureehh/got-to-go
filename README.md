@@ -49,6 +49,7 @@ You need Python 3.12.
 **macOS**
 
 ```bash
+brew install python-tk@3.12   # Homebrew's Python has no Tk (Linux: python3-tk)
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -132,7 +133,9 @@ python g2g.py 1 --bg                  # virtual backgrounds from the config fold
 python g2g.py 1 --bg ~/Pictures/beach.jpg
 ```
 
-Add `--record demo` to also save `demo-clean.mp4` (what the call sees) and `demo-debug.mp4` (with landmarks), for bragging purposes. CLI choices aren't saved.
+Coming from `goku.py`: move the old repo-root `teleport.mp3` to `<config folder>/sounds/transmission.mp3`, and the old repo-root `backgrounds/` to `<config folder>/backgrounds/` (or use the File…/Folder… buttons).
+
+Add `--record demo` to also save `demo-clean.mp4` (what the call sees) and `demo-debug.mp4` (with landmarks), for bragging purposes. CLI choices aren't saved. Mode and background always come from the flags (no `--bg` = real room); effect and camera fall back to the window's saved ones.
 
 ## How it works
 

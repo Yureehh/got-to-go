@@ -82,7 +82,7 @@ from g2g import Engine, DEFAULTS
 e = Engine({**DEFAULTS, "camera": 99})
 e.start()
 for _ in range(100):
-    if e.error or not e.running: break
+    if not e.running: break
     time.sleep(0.1)
 assert e.error and "Camera 99" in e.error and not e.running, e.error
 e.stop(); e.stop()               # stop twice: no exception
@@ -91,6 +91,18 @@ for _ in range(100):
     if e.error and not e.running: break
     time.sleep(0.1)
 assert not e.running
+
+# --- load_bg: garbage video/image raises a clear RuntimeError ---
+from g2g import load_bg
+with tempfile.TemporaryDirectory() as d:
+    for name in ("junk.mov", "junk.png"):
+        f = Path(d) / name
+        f.write_bytes(b"not a real file")
+        try:
+            load_bg(f, (64, 36))
+            raise AssertionError("expected RuntimeError")
+        except RuntimeError as err:
+            assert name in str(err)
 
 # --- GUI smoke: start, engine error resets the button (temp settings, never the real config) ---
 import gui

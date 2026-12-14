@@ -227,15 +227,19 @@ def load_bg(path, size):
     """Returns a function giving the next background frame; videos loop."""
     if path.suffix.lower() in (".mp4", ".mov"):
         cap = cv2.VideoCapture(str(path))
+        ok, last = cap.read() if cap.isOpened() else (False, None)
+        if not ok:
+            raise RuntimeError(f"Can't read background video (unsupported codec?): {path}")
 
         def next_frame():
+            nonlocal last
             ok, f = cap.read()
             if not ok:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                 ok, f = cap.read()
-            return cv2.resize(f, size)  # one video frame per camera frame, so speed follows our fps
-        if not cap.isOpened():
-            raise RuntimeError(f"Can't open background video: {path}")
+            if ok:
+                last = f  # else keep the last good frame
+            return cv2.resize(last, size)  # one video frame per camera frame, so speed follows our fps
         return next_frame
     pic = cv2.imread(str(path))
     if pic is None:
@@ -247,7 +251,12 @@ def load_bg(path, size):
 @contextlib.contextmanager
 def quiet_stderr():
     """MediaPipe's C++ logs ignore env vars; mute fd 2 while models load."""
-    saved, null = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    try:
+        saved = os.dup(2)
+    except OSError:  # windowed Windows build: no stderr to mute
+        yield
+        return
+    null = os.open(os.devnull, os.O_WRONLY)
     os.dup2(null, 2)
     os.close(null)
     try:
@@ -403,7 +412,7 @@ class Engine:
 
         arm = GestureArm()
         bg = None
-        bg_at, samples = None, []
+        bg_at, samples, bg_err = None, [], ""
         tp = Teleport()
         face = None
         start = time.monotonic()
@@ -450,6 +459,7 @@ class Engine:
                 why = "teleporting"
             mask = cv2.resize(np.squeeze(segmenter.segment_for_video(img, ts).confidence_masks[0].numpy_view()),
                               (W, H)).astype(np.float32)
+            mask = np.clip((mask - 0.1) / 0.8, 0, 1).astype(np.float32)  # crush the faint halo
             live = frame
             if next_bg:
                 bg = next_bg()
@@ -468,14 +478,20 @@ class Engine:
                 elif cmd == "capture_room" and not next_bg:
                     bg_at, samples = now + BG_COUNTDOWN_S, []
                 elif cmd == "next_bg" and len(pool) > 1:
-                    pick = (pick + 1) % len(pool)
-                    next_bg = load_bg(pool[pick], (W, H))
-                    print(f"Background: {pool[pick].name}")
+                    nxt = (pick + 1) % len(pool)
+                    try:
+                        next_bg = load_bg(pool[nxt], (W, H))
+                        pick, bg_err = nxt, ""
+                        print(f"Background: {pool[pick].name}")
+                    except RuntimeError as e:  # keep the current background
+                        bg_err = str(e)
+                        print(bg_err)
                 elif cmd == "effect":
                     s["effect"] = arg
                 elif cmd == "sound":
                     s["sound"] = arg
             if toggle:
+                arm.since = None  # a half-held gesture shouldn't fire right after the effect
                 if (msg := can_toggle(bg)):
                     print(msg)
                 elif (used := tp.toggle(s["effect"], now)):
@@ -508,7 +524,7 @@ class Engine:
             cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
             cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
             self.preview = dbg
-            self.status = f"{tp.state} · {fps:.0f} fps · {why}" + (f" · {msg}" if bg_at is not None or bg is None else "")
+            self.status = f"{tp.state} · {fps:.0f} fps · {why}" + (f" · {msg}" if bg_at is not None or bg is None else "") + (f" · {bg_err}" if bg_err else "")
             if rec:
                 rec[0].write(out)
                 rec[1].write(dbg)
@@ -561,10 +577,7 @@ if __name__ == "__main__":
         s["camera"] = args.camera
     if args.effect:
         s["effect"] = args.effect
-    if args.bg is not None:
-        s["mode"] = "bg"
-        if args.bg:
-            s["bg"] = args.bg
+    s["mode"], s["bg"] = ("bg" if args.bg is not None else "room"), args.bg or ""  # not inherited from the GUI
     try:
         run_headless(s, args.record)
     except KeyboardInterrupt:
