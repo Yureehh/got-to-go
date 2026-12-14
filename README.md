@@ -37,7 +37,7 @@ Every effect has its own sound. Only you animate; the room stays still.
 
 Grab the zip for your OS from [Releases](https://github.com/Yureehh/g2g/releases), unzip, run. The app isn't signed, so the first launch needs one extra click:
 
-- **macOS:** right-click `g2g.app` → **Open** → **Open**. Then allow camera access.
+- **macOS:** open it once and let it fail. Then System Settings → Privacy & Security → **Open Anyway** (older macOS: right-click → **Open**). Or skip the clicking: `xattr -dr com.apple.quarantine g2g.app`. Then allow camera access.
 - **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.
 
 You still need [OBS Studio](https://obsproject.com) for its virtual camera (see [Setup](#setup)). It doesn't have to be running.
