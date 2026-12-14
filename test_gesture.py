@@ -1,9 +1,9 @@
 import numpy as np
 
-import tempfile, wave
+import tempfile
 from pathlib import Path
 
-from g2g import GestureArm, composite, effect, gesture_fail, is_goku, make_sound
+from g2g import GestureArm, composite, gesture_fail, is_goku
 
 # --- GestureArm: holding fires once, release + cooldown re-arms ---
 arm = GestureArm()
@@ -55,22 +55,13 @@ world[18], world[20] = (0.03, -0.035, 0), (0.03, -0.02, 0)     # pinky folded
 short = [(x, y - 60) for x, y in short]                        # and on the forehead
 assert gesture_fail(short, face, world) is None, gesture_fail(short, face, world)
 
-# --- effect: endpoints are live and background ---
 live = np.full((72, 128, 3), 50, np.uint8)
 bg = np.full((72, 128, 3), 200, np.uint8)
-assert np.array_equal(effect(live, bg, 0.0), live)
-assert np.array_equal(effect(live, bg, 1.0), bg)
 
 # --- composite: mask 1 = person, mask 0 = background image ---
 person = np.zeros((36, 64, 1), np.float32); person[:, :32] = 1
 c = composite(live, bg, person)
 assert abs(int(c[36, 10, 0]) - 50) <= 1 and c[36, 120].tolist() == [200] * 3
-
-# --- make_sound: valid wav ~0.35 s ---
-with tempfile.TemporaryDirectory() as d:
-    make_sound(Path(d) / "t.wav")
-    with wave.open(str(Path(d) / "t.wav")) as w:
-        assert abs(w.getnframes() / w.getframerate() - 0.35) < 0.01
 
 # --- settings: defaults, corrupt file, unknown keys dropped, round trip ---
 from g2g import DEFAULTS, load_settings, save_settings

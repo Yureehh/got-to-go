@@ -16,11 +16,12 @@ import shutil
 import subprocess
 import sys
 import time
-import wave
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from effects import EFFECTS
 
 # --- calibration knobs (all distances relative to face width) ---
 HOLD_S = 0.5          # gesture must be held this long
@@ -32,7 +33,6 @@ ZONE_SIDE = 0.3       # forehead zone extends this much beyond face box (temples
 ZONE_ABOVE = 0.7      # ...and this much above the face box top (BlazeFace's box starts near the eyebrows)
 GRACE_S = 0.15        # a gesture lost for less than this still counts (detection flicker)
 MIN_CONF = 0.3        # MediaPipe confidence: lower = keeps tracking a hand that covers the face
-EFFECT_S = 0.25       # vanish/appear animation length
 DETECT_W = 640        # MediaPipe runs on frames this wide
 BG_FRAMES = 30        # frames for the background median
 BG_COUNTDOWN_S = 5
@@ -145,48 +145,11 @@ class GestureArm:
         return 0.0 if self.since is None else min(1.0, (now - self.since) / HOLD_S)
 
 
-_grid = {}
-
-
-def effect(live, bg, t):
-    """t=0 fully live, t=1 fully background. Wavy distortion + anime streaks + blend."""
-    h, w = live.shape[:2]
-    if (h, w) not in _grid:
-        _grid[(h, w)] = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
-    gx, gy = _grid[(h, w)]
-    wave = (math.sin(math.pi * t) * 40 * np.sin(gy / 12 + t * 6)).astype(np.float32)
-    warped = cv2.remap(live, gx + wave, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-    a = t * t * (3 - 2 * t)  # smoothstep: no hard jump at start/end of the blend
-    out = cv2.addWeighted(warped, 1 - a, bg, a, 0)
-    # Warps the whole frame, room included. Masking it to just the person would look nicer.
-    # streaks fixed per run (not per frame), so they glow in and out instead of strobing
-    streaks = np.zeros(w, np.float32)
-    rng = np.random.default_rng(7)
-    for x in rng.integers(0, w, 25):
-        streaks[x:x + rng.integers(2, 10)] = rng.uniform(0.3, 0.8)
-    s = (streaks * math.sin(math.pi * t))[None, :, None]
-    return (out * (1 - s) + 255 * s).astype(np.uint8)
-
-
 def composite(frame, bg, person):
     """person: 0..1 float mask at any size. Returns the person over bg, soft edges."""
     m = cv2.resize(np.squeeze(person), frame.shape[1::-1])
     m = cv2.GaussianBlur(m, (15, 15), 0)[..., None]
     return (frame * m + bg * (1 - m)).astype(np.uint8)
-
-
-def make_sound(path):
-    """Original anime-style 'shunk': rising zip + air burst, ~0.35 s."""
-    sr, dur = 44100, 0.35
-    t = np.linspace(0, dur, int(sr * dur), endpoint=False)
-    zip_ = np.sin(2 * np.pi * np.cumsum(400 + 3600 * (t / dur) ** 2) / sr)
-    air = np.random.default_rng(0).uniform(-1, 1, t.size) * np.exp(-t * 30)
-    x = 0.6 * zip_ * np.minimum(1, t * 200) * np.exp(-t * 9) + 0.4 * air
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(sr)
-        w.writeframes((x * 0.8 * 32767).astype(np.int16).tobytes())
 
 
 def play_sound():
@@ -285,7 +248,7 @@ def main(camera, bg_image, record=None):
     from mediapipe.tasks.python import BaseOptions, vision
 
     if not SOUND.exists():
-        make_sound(SOUND)
+        EFFECTS["transmission"].sound(SOUND)
     video = vision.RunningMode.VIDEO
     print("Loading models...")
     with quiet_stderr():
@@ -308,6 +271,8 @@ def main(camera, bg_image, record=None):
     if not ok:
         raise SystemExit(f"Camera {camera} gave no picture. " + CAM_HELP)
     H, W = frame.shape[:2]
+    mask = np.ones((H, W), np.float32)  # full frame until the segmenter always runs
+    fx = EFFECTS["transmission"]
     try:
         cam = pyvirtualcam.Camera(W, H, 30, fmt=pyvirtualcam.PixelFormat.BGR)
         print(f"Sending {W}x{H} to {cam.device}")
@@ -395,13 +360,13 @@ def main(camera, bg_image, record=None):
             print("Gesture recognised, but there's no background yet: press B and leave the frame.")
 
         # output frame
-        t = min(1.0, (now - t0) / EFFECT_S)
+        t = min(1.0, (now - t0) / fx.duration)
         if state == "VANISHING":
-            out = effect(live, bg, t)
+            out = fx.fn(live, bg, mask, t)
             if t >= 1:
                 state = "INVISIBLE"
         elif state == "APPEARING":
-            out = effect(live, bg, 1 - t)
+            out = fx.fn(live, bg, mask, 1 - t)
             if t >= 1:
                 state = "VISIBLE"
         elif state == "INVISIBLE":
