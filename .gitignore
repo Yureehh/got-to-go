@@ -1,8 +1,14 @@
 .venv/
 __pycache__/
 .DS_Store
-teleport.wav
 backgrounds/
-teleport.mp3
-teleport.m4a
+# your own sounds (old versions kept them next to the script); not ours to redistribute
+*.mp3
+*.m4a
+teleport.wav
 demo-*.mp4
+# PyInstaller
+build/
+dist/
+icon.icns
+icon.ico

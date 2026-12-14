@@ -16,6 +16,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python test_gesture.py
+      - run: python test_effects.py
       # No webcam or speakers on CI runners: this only proves the models load and the
       # platform-specific sound and camera code runs without blowing up.
       - name: smoke
@@ -29,8 +30,7 @@ jobs:
           vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(m / 'hand_landmarker.task')), running_mode=v)).detect_for_video(img, 1)
           vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(base_options=BaseOptions(model_asset_path=str(m / 'blaze_face_short_range.tflite')), running_mode=v)).detect_for_video(img, 1)
           vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(base_options=BaseOptions(model_asset_path=str(m / 'selfie_segmenter.tflite')), running_mode=v, output_confidence_masks=True)).segment_for_video(img, 1)
-          g2g.make_sound(g2g.SOUND)
-          g2g.play_sound()
+          g2g.play_sound(g2g.sound_path('transmission'))
           g2g.open_camera(0).release()
           print('smoke ok')
           "
