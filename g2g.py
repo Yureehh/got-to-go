@@ -1,9 +1,11 @@
 """Sorry, They Need Me: two fingers on your forehead -> you vanish from Teams via OBS Virtual Camera.
 
-Usage: python g2g.py --cams              (shows every camera with its number)
-       python g2g.py N                   (uses camera N, default 0; B captures the empty room)
+Usage: python g2g.py                    (the app window)
+       python g2g.py --cams              (shows every camera with its number)
+       python g2g.py N                   (uses camera N; B captures the empty room)
        python g2g.py N --bg image.png    (replaces the background with an image, like Teams does)
-       python g2g.py N --bg              (uses the backgrounds/ pool; N key = next)
+       python g2g.py N --bg              (uses the config folder's backgrounds/ pool; N key = next)
+       python g2g.py N --effect crows    (exit effect, or random; default from settings)
 Keys (debug window focused): B = capture background, Space = manual teleport, N = next background, Q = quit.
 Sound: config folder sounds/<effect>.mp3|m4a|wav if present, else generated on first use.
 """
@@ -12,9 +14,11 @@ import contextlib
 import json
 import math
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -150,8 +154,8 @@ class GestureArm:
 def composite(frame, bg, person):
     """person: 0..1 float mask at any size. Returns the person over bg, soft edges."""
     m = cv2.resize(np.squeeze(person), frame.shape[1::-1])
-    m = cv2.GaussianBlur(m, (15, 15), 0)[..., None]
-    return (frame * m + bg * (1 - m)).astype(np.uint8)
+    m = cv2.GaussianBlur(m, (15, 15), 0)
+    return cv2.blendLinear(frame, bg, m, 1 - m)  # ~7x faster than numpy float math at 720p
 
 
 def sound_path(effect_id):
@@ -231,11 +235,11 @@ def load_bg(path, size):
                 ok, f = cap.read()
             return cv2.resize(f, size)  # one video frame per camera frame, so speed follows our fps
         if not cap.isOpened():
-            raise SystemExit(f"Can't open background video: {path}")
+            raise RuntimeError(f"Can't open background video: {path}")
         return next_frame
     pic = cv2.imread(str(path))
     if pic is None:
-        raise SystemExit(f"Can't read background image: {path}")
+        raise RuntimeError(f"Can't read background image: {path}")
     pic = cv2.resize(pic, size)  # non-16:9 images get stretched
     return lambda: pic
 
@@ -270,13 +274,22 @@ def open_camera(index):
     return cap
 
 
+def grab(index):
+    """One frame from camera index, or None."""
+    cap = open_camera(index)
+    ok, f = cap.read()
+    cap.release()
+    return f if ok else None
+
+
+def list_cameras():
+    return [i for i in range(5) if grab(i) is not None]
+
+
 def show_cams():
     shots = []
     for i in range(5):
-        cap = open_camera(i)
-        ok, f = cap.read()
-        cap.release()
-        if ok:
+        if (f := grab(i)) is not None:
             f = cv2.resize(f, (426, 240))
             cv2.putText(f, f"camera {i}", (10, 35), 0, 1.2, (0, 255, 0), 3)
             shots.append(f)
@@ -288,175 +301,271 @@ def show_cams():
         pass
 
 
-def main(camera, bg_image, record=None):
-    import mediapipe as mp
-    import pyvirtualcam
-    from mediapipe.tasks.python import BaseOptions, vision
+class Engine:
+    """Camera -> detection -> teleport -> virtual cam, on a daemon worker thread.
+    The UI reads preview/status/error/running and calls the command methods from its own thread."""
 
-    video = vision.RunningMode.VIDEO
-    print("Loading models...")
-    with quiet_stderr():
-        segmenter = bg_image and vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
-            base_options=BaseOptions(model_asset_path=str(MODELS / "selfie_segmenter.tflite")),
-            running_mode=video, output_confidence_masks=True))
-        hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(MODELS / "hand_landmarker.task")),
-            running_mode=video, num_hands=2, min_hand_detection_confidence=MIN_CONF,
-            min_hand_presence_confidence=MIN_CONF, min_tracking_confidence=MIN_CONF))
-        faces = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
-            base_options=BaseOptions(model_asset_path=str(MODELS / "blaze_face_short_range.tflite")),
-            running_mode=video, min_detection_confidence=MIN_CONF))
+    def __init__(self, settings, record=None):
+        self.settings, self.record = dict(settings), record
+        self.running, self.preview, self.status, self.error = False, None, "", None
+        self._q, self._stop, self._thread = queue.Queue(), threading.Event(), None
 
-    cap = open_camera(camera)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-    cap.set(cv2.CAP_PROP_FPS, 30)
-    ok, frame = cap.read()
-    if not ok:
-        raise SystemExit(f"Camera {camera} gave no picture. " + CAM_HELP)
-    H, W = frame.shape[:2]
-    mask = np.ones((H, W), np.float32)  # full frame until the segmenter always runs
-    try:
-        cam = pyvirtualcam.Camera(W, H, 30, fmt=pyvirtualcam.PixelFormat.BGR)
-        print(f"Sending {W}x{H} to {cam.device}")
-    except RuntimeError as e:
-        cam = None
-        print(f"No virtual camera ({e}). Running debug window only.")
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self.running, self.error, self._stop = True, None, threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+        self._thread.start()
 
-    rec = None
-    if record:  # written at a nominal 20 fps; the real rate is printed on exit
-        mp4 = cv2.VideoWriter_fourcc(*"mp4v")
-        rec = [cv2.VideoWriter(f"{record}-clean.mp4", mp4, 20, (W, H)),
-               cv2.VideoWriter(f"{record}-debug.mp4", mp4, 20, (DETECT_W, DETECT_W * H // W))]
-        rec_n, rec_t = 0, time.monotonic()
-        print(f"Recording to {record}-clean.mp4 / {record}-debug.mp4: quit with Q or the red button to save")
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(3)
 
-    arm = GestureArm()
-    bg = None
-    pool, pick, next_bg = [], 0, None
-    if bg_image:
-        p = Path(bg_image)
-        pool = sorted(f for f in p.iterdir() if f.suffix.lower() in BG_EXT) if p.is_dir() else [p]
-        if not pool:
-            raise SystemExit(f"No images or videos in {p}")
-        next_bg = load_bg(pool[0], (W, H))
-        print(f"Background: {pool[0].name}" + (f"  (N = next, {len(pool)} in pool)" if len(pool) > 1 else ""))
-    bg_at, samples = None, []
-    tp = Teleport()
-    face = None
-    start = time.monotonic()
-    last_ts = -1
-    fps, last = 0.0, start
+    def trigger(self): self._q.put(("trigger", None))
+    def capture_room(self): self._q.put(("capture_room", None))
+    def next_bg(self): self._q.put(("next_bg", None))
+    def set_effect(self, effect_id): self._q.put(("effect", effect_id))
+    def set_sound(self, on): self._q.put(("sound", bool(on)))
 
-    while True:
+    def _run(self, stop):
+        try:
+            with contextlib.ExitStack() as cleanup:
+                self._loop(stop, cleanup)
+        except Exception as e:  # camera, model or background failure
+            self.error = str(e) or type(e).__name__
+        finally:
+            self.running = False
+
+    def _loop(self, stop, cleanup):
+        import mediapipe as mp
+        import pyvirtualcam
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        s, camera = self.settings, self.settings["camera"]
+        cap = open_camera(camera)
+        cleanup.callback(cap.release)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        cap.set(cv2.CAP_PROP_FPS, 30)
         ok, frame = cap.read()
         if not ok:
-            break
-        now = time.monotonic()
-        fps, last = 0.9 * fps + 0.1 / max(now - last, 1e-6), now
+            raise RuntimeError(f"Camera {camera} gave no picture. " + CAM_HELP)
+        H, W = frame.shape[:2]
 
-        # background capture (you should be out of frame by now)
-        if bg_at is not None and now >= bg_at:
-            samples.append(frame)
-            if len(samples) >= BG_FRAMES:
-                bg = np.median(np.stack(samples), axis=0).astype(np.uint8)
-                bg_at, samples = None, []
+        pool, pick, next_bg = [], 0, None
+        if s["mode"] == "bg":
+            p = Path(s["bg"] or config_dir() / "backgrounds")
+            pool = sorted(f for f in p.iterdir() if f.suffix.lower() in BG_EXT) if p.is_dir() else [p]
+            if not pool or not pool[0].exists():
+                raise RuntimeError(f"No images or videos in {p}")
+            next_bg = load_bg(pool[0], (W, H))
+            print(f"Background: {pool[0].name}" + (f"  (N = next, {len(pool)} in pool)" if len(pool) > 1 else ""))
 
-        # detection on a downscaled frame
+        video = vision.RunningMode.VIDEO
+        print("Loading models...")
+        with quiet_stderr():
+            segmenter = cleanup.enter_context(vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+                base_options=BaseOptions(model_asset_path=str(MODELS / "selfie_segmenter.tflite")),
+                running_mode=video, output_confidence_masks=True)))
+            hands = cleanup.enter_context(vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=str(MODELS / "hand_landmarker.task")),
+                running_mode=video, num_hands=2, min_hand_detection_confidence=MIN_CONF,
+                min_hand_presence_confidence=MIN_CONF, min_tracking_confidence=MIN_CONF)))
+            faces = cleanup.enter_context(vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
+                base_options=BaseOptions(model_asset_path=str(MODELS / "blaze_face_short_range.tflite")),
+                running_mode=video, min_detection_confidence=MIN_CONF)))
+        for effect_id in EFFECTS:  # generate missing sounds now, so the first teleport doesn't stutter
+            sound_path(effect_id)
+
+        try:
+            cam = pyvirtualcam.Camera(W, H, 30, fmt=pyvirtualcam.PixelFormat.BGR)
+            cleanup.callback(cam.close)
+            print(f"Sending {W}x{H} to {cam.device}")
+        except RuntimeError as e:
+            cam = None
+            print(f"No virtual camera ({e}). Preview only.")
+
+        rec = None
+        if self.record:  # written at a nominal 20 fps; the real rate is printed on exit
+            mp4 = cv2.VideoWriter_fourcc(*"mp4v")
+            rec = [cv2.VideoWriter(f"{self.record}-clean.mp4", mp4, 20, (W, H)),
+                   cv2.VideoWriter(f"{self.record}-debug.mp4", mp4, 20, (DETECT_W, DETECT_W * H // W))]
+            rec_n, rec_t = 0, time.monotonic()
+
+            def saved():
+                for r in rec:
+                    r.release()
+                secs = time.monotonic() - rec_t
+                print(f"Saved {rec_n} frames over {secs:.1f} s ({rec_n / max(secs, 1e-6):.1f} fps real)")
+            cleanup.callback(saved)
+            print(f"Recording to {self.record}-clean.mp4 / {self.record}-debug.mp4: quit to save")
+
+        arm = GestureArm()
+        bg = None
+        bg_at, samples = None, []
+        tp = Teleport()
+        face = None
+        start = time.monotonic()
+        last_ts = -1
+        fps, last = 0.0, start
         dh = DETECT_W * H // W
-        small = cv2.resize(frame, (DETECT_W, dh))
-        ts = max(int((now - start) * 1000), last_ts + 1)
-        last_ts = ts
-        img = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
-        det = faces.detect_for_video(img, ts).detections
-        if det:
-            b = max(det, key=lambda d: d.bounding_box.width).bounding_box
-            kp = max(det, key=lambda d: d.bounding_box.width).keypoints
-            eye_y = (kp[0].y + kp[1].y) / 2 * dh
-            face = (b.origin_x, b.origin_y, b.width, eye_y)  # kept when the hand hides the face
-        hr = hands.detect_for_video(img, ts)
-        hand_pts = [[(l.x * DETECT_W, l.y * dh) for l in hl] for hl in hr.hand_landmarks]
-        hand_3d = [[(l.x, l.y, l.z) for l in hl] for hl in hr.hand_world_landmarks]
-        fails = [gesture_fail(p, face, w) for p, w in zip(hand_pts, hand_3d)] if face else []
-        active = None in fails
-        why = "GO!" if active else (fails[0] if fails else ("no face" if face is None else "no hand"))
-        live = frame
-        if segmenter:
-            bg = next_bg()
-            live = composite(frame, bg, segmenter.segment_for_video(img, ts).confidence_masks[0].numpy_view())
 
-        fire = arm.update(active, now)
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord("q"):
-            break
-        if key == ord("n") and len(pool) > 1:
-            pick = (pick + 1) % len(pool)
-            next_bg = load_bg(pool[pick], (W, H))
-            print(f"Background: {pool[pick].name}")
-        if key == ord("b") and not segmenter:
-            bg_at, samples = now + BG_COUNTDOWN_S, []
-        if fire or key == ord(" "):
-            if (msg := can_toggle(bg)):
-                print(msg)
-            elif (used := tp.toggle("transmission", now)):
-                play_sound(sound_path(used))
-                print(f"{now - start:7.1f}s {tp.state} ({'gesture' if fire else 'key'})")
+        while not stop.is_set():
+            ok, frame = cap.read()
+            if not ok:
+                raise RuntimeError(f"Camera {camera} stopped giving pictures. " + CAM_HELP)
+            now = time.monotonic()
+            fps, last = 0.9 * fps + 0.1 / max(now - last, 1e-6), now
 
-        # output frame
-        out = tp.frame(live, bg, mask, now)
-        if cam:
-            cam.send(out)
+            # background capture (you should be out of frame by now)
+            if bg_at is not None and now >= bg_at:
+                samples.append(frame)
+                if len(samples) >= BG_FRAMES:
+                    bg = np.median(np.stack(samples), axis=0).astype(np.uint8)
+                    bg_at, samples = None, []
 
-        # debug window (never sent to Teams)
-        dbg = cv2.resize(out, (DETECT_W, dh))  # what Teams sees, plus overlays
-        for p in hand_pts:
-            for x, y in p:
-                cv2.circle(dbg, (int(x), int(y)), 3, (0, 255, 0) if active else (0, 200, 255), -1)
-        if face:
-            fx, fy, fw, ey = face
-            cv2.rectangle(dbg, (int(fx - ZONE_SIDE * fw), int(fy - ZONE_ABOVE * fw)),
-                          (int(fx + fw + ZONE_SIDE * fw), int(ey)), (255, 0, 255), 1)
-        dbg = cv2.flip(dbg, 1)
-        if bg_at is not None:
-            left = bg_at - now
-            msg = f"Leave the frame! {left:.1f}s" if left > 0 else f"Capturing {len(samples)}/{BG_FRAMES}"
-        else:
-            msg = "B: capture background" if bg is None else "Space / gesture: teleport"
-        cv2.putText(dbg, f"{tp.state}  {fps:.0f} fps  {'cam' if cam else 'NO CAM'}", (10, 25), 0, 0.6, (255, 255, 255), 2)
-        cv2.putText(dbg, msg, (10, 50), 0, 0.6, (255, 255, 255), 2)
-        cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
-        cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
-        cv2.imshow("g2g", dbg)
-        if rec:
-            rec[0].write(out)
-            rec[1].write(dbg)
-            rec_n += 1
-        if window_closed("g2g"):  # red button
-            break
+            # detection and segmentation on a downscaled frame
+            small = cv2.resize(frame, (DETECT_W, dh))
+            ts = max(int((now - start) * 1000), last_ts + 1)
+            last_ts = ts
+            img = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
+            det = faces.detect_for_video(img, ts).detections
+            if det:
+                best = max(det, key=lambda d: d.bounding_box.width)
+                b, kp = best.bounding_box, best.keypoints
+                eye_y = (kp[0].y + kp[1].y) / 2 * dh
+                face = (b.origin_x, b.origin_y, b.width, eye_y)  # kept when the hand hides the face
+            # mid-effect a toggle is ignored anyway: skip the hand model (~14 ms) to make room for the effect
+            busy = tp.state in ("VANISHING", "APPEARING")
+            hand_pts, hand_3d = [], []
+            if not busy:
+                hr = hands.detect_for_video(img, ts)
+                hand_pts = [[(l.x * DETECT_W, l.y * dh) for l in hl] for hl in hr.hand_landmarks]
+                hand_3d = [[(l.x, l.y, l.z) for l in hl] for hl in hr.hand_world_landmarks]
+            fails = [gesture_fail(p, face, w) for p, w in zip(hand_pts, hand_3d)] if face else []
+            active = None in fails
+            why = "GO!" if active else (fails[0] if fails else ("no face" if face is None else "no hand"))
+            if busy:
+                why = "teleporting"
+            mask = cv2.resize(np.squeeze(segmenter.segment_for_video(img, ts).confidence_masks[0].numpy_view()),
+                              (W, H)).astype(np.float32)
+            live = frame
+            if next_bg:
+                bg = next_bg()
+                live = composite(frame, bg, mask)
 
-    if rec:
-        for r in rec:
-            r.release()
-        secs = time.monotonic() - rec_t
-        print(f"Saved {rec_n} frames over {secs:.1f} s ({rec_n / secs:.1f} fps real)")
-    cap.release()
-    if cam:
-        cam.close()
-    cv2.destroyAllWindows()
+            # commands from the UI, then the gesture
+            fire = not busy and arm.update(active, now)  # frozen mid-effect, so a held gesture stays locked
+            toggle = fire
+            while True:
+                try:
+                    cmd, arg = self._q.get_nowait()
+                except queue.Empty:
+                    break
+                if cmd == "trigger":
+                    toggle = True
+                elif cmd == "capture_room" and not next_bg:
+                    bg_at, samples = now + BG_COUNTDOWN_S, []
+                elif cmd == "next_bg" and len(pool) > 1:
+                    pick = (pick + 1) % len(pool)
+                    next_bg = load_bg(pool[pick], (W, H))
+                    print(f"Background: {pool[pick].name}")
+                elif cmd == "effect":
+                    s["effect"] = arg
+                elif cmd == "sound":
+                    s["sound"] = arg
+            if toggle:
+                if (msg := can_toggle(bg)):
+                    print(msg)
+                elif (used := tp.toggle(s["effect"], now)):
+                    if s["sound"]:
+                        play_sound(sound_path(used))
+                    print(f"{now - start:7.1f}s {tp.state} {used} ({'gesture' if fire else 'key'})")
+
+            # output frame
+            out = tp.frame(live, bg, mask, now)
+            if cam:
+                cam.send(out)
+
+            # preview (never sent to the call)
+            dbg = cv2.resize(out, (DETECT_W, dh))  # what the call sees, plus overlays
+            for p in hand_pts:
+                for x, y in p:
+                    cv2.circle(dbg, (int(x), int(y)), 3, (0, 255, 0) if active else (0, 200, 255), -1)
+            if face:
+                fx, fy, fw, ey = face
+                cv2.rectangle(dbg, (int(fx - ZONE_SIDE * fw), int(fy - ZONE_ABOVE * fw)),
+                              (int(fx + fw + ZONE_SIDE * fw), int(ey)), (255, 0, 255), 1)
+            dbg = cv2.flip(dbg, 1)
+            if bg_at is not None:
+                left = bg_at - now
+                msg = f"Leave the frame! {left:.1f}s" if left > 0 else f"Capturing {len(samples)}/{BG_FRAMES}"
+            else:
+                msg = "B: capture background" if bg is None else "Space / gesture: teleport"
+            cv2.putText(dbg, f"{tp.state}  {fps:.0f} fps  {'cam' if cam else 'NO CAM'}", (10, 25), 0, 0.6, (255, 255, 255), 2)
+            cv2.putText(dbg, msg, (10, 50), 0, 0.6, (255, 255, 255), 2)
+            cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
+            cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
+            self.preview = dbg
+            self.status = f"{tp.state} · {fps:.0f} fps · {why}" + (f" · {msg}" if bg_at is not None or bg is None else "")
+            if rec:
+                rec[0].write(out)
+                rec[1].write(dbg)
+                rec_n += 1
+
+
+KEYS = {ord(" "): "trigger", ord("b"): "capture_room", ord("n"): "next_bg"}
+
+
+def run_headless(settings, record=None):
+    """Engine on its worker, cv2 window on this (main) thread."""
+    e = Engine(settings, record)
+    e.start()
+    shown = False
+    try:
+        while e.running:
+            if e.preview is not None:
+                cv2.imshow("g2g", e.preview)
+                shown = True
+            key = cv2.waitKey(15) & 0xFF
+            if key == ord("q") or (shown and window_closed("g2g")):
+                break
+            if key in KEYS:
+                getattr(e, KEYS[key])()
+    finally:
+        e.stop()
+        cv2.destroyAllWindows()
+    if e.error:
+        print(e.error)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        import gui
+        gui.main()
+        sys.exit()
     ap = argparse.ArgumentParser()
-    ap.add_argument("camera", nargs="?", type=int, default=0)
+    ap.add_argument("camera", nargs="?", type=int)
     ap.add_argument("--cams", action="store_true", help="show every camera with its number")
-    ap.add_argument("--bg", nargs="?", const=str(Path(__file__).parent / "backgrounds"),
-                    help="background image/video, or a folder (default: backgrounds/); N cycles")
-    ap.add_argument("--record", metavar="NAME", help="also save NAME-clean.mp4 (what Teams sees) and NAME-debug.mp4")
+    ap.add_argument("--bg", nargs="?", const="",
+                    help="background image/video, or a folder (default: the config folder's backgrounds/); N cycles")
+    ap.add_argument("--effect", choices=[*EFFECTS, RANDOM])
+    ap.add_argument("--record", metavar="NAME", help="also save NAME-clean.mp4 (what the call sees) and NAME-debug.mp4")
     args = ap.parse_args()
     if args.cams:
         show_cams()
-    else:
-        try:
-            main(args.camera, args.bg, args.record)
-        except KeyboardInterrupt:
-            os._exit(0)  # Ctrl+C: skip MediaPipe's slow cleanup; the OS releases the cameras
+        sys.exit()
+    s = load_settings()  # CLI values override, but aren't saved
+    if args.camera is not None:
+        s["camera"] = args.camera
+    if args.effect:
+        s["effect"] = args.effect
+    if args.bg is not None:
+        s["mode"] = "bg"
+        if args.bg:
+            s["bg"] = args.bg
+    try:
+        run_headless(s, args.record)
+    except KeyboardInterrupt:
+        os._exit(0)  # Ctrl+C: skip MediaPipe's slow cleanup; the OS releases the cameras

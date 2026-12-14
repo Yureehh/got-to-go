@@ -76,4 +76,20 @@ with tempfile.TemporaryDirectory() as d:
     save_settings({**DEFAULTS, "camera": 2}, p)
     assert load_settings(p)["camera"] == 2
 
+# --- Engine: a missing camera surfaces as error, stop is idempotent, restart works ---
+import time
+from g2g import Engine, DEFAULTS
+e = Engine({**DEFAULTS, "camera": 99})
+e.start()
+for _ in range(100):
+    if e.error or not e.running: break
+    time.sleep(0.1)
+assert e.error and "Camera 99" in e.error and not e.running, e.error
+e.stop(); e.stop()               # stop twice: no exception
+e.start()                        # restart after failure: same clean error, no hang
+for _ in range(100):
+    if e.error and not e.running: break
+    time.sleep(0.1)
+assert not e.running
+
 print("ok")
