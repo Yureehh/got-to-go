@@ -111,19 +111,36 @@ with tempfile.TemporaryDirectory() as d:
     (Path(d) / "x.png").rename(f)
     assert load_bg(f, (64, 36))().shape == (36, 64, 3)
 
+# --- cameras by name: OBS output hidden, duplicates kept apart, indexes looked up late ---
+import g2g
+class Dev:
+    def __init__(self, i, n): self.cam_idx, self.cam_name = i, n
+real_enum = cv2.videoio_registry.enumerateDevices
+cv2.videoio_registry.enumerateDevices = lambda api: [Dev(0, "Juri Camera"), Dev(1, "OBS Virtual Camera"),
+                                                     Dev(2, "FaceTime HD Camera"), Dev(3, "FaceTime HD Camera"), Dev(4, "")]
+assert g2g.list_cameras() == {"Juri Camera": 0, "FaceTime HD Camera": 2, "FaceTime HD Camera (3)": 3, "Camera 4": 4}
+assert g2g.camera_index("FaceTime HD Camera") == 2 and g2g.camera_index(7) == 7 and g2g.camera_index("Gone") is None
+
 # --- GUI smoke: start, engine error resets the button (temp settings, never the real config) ---
 import gui
+gui.grab = lambda i: None   # never touch a real camera here
 class Stub:
     def __init__(self, s, record=None): self.running, self.preview, self.status, self.error, self.calls = False, None, "", None, []
     def start(self): self.running = True
     def stop(self): self.running = False
     def __getattr__(self, n): return lambda *a: self.calls.append(n)
-with tempfile.TemporaryDirectory() as d:
+with tempfile.TemporaryDirectory() as d:   # one window per process, like the real app
     app = gui.App(engine_factory=Stub, settings_path=Path(d) / "settings.json")
+    app.find_cameras()   # an old numeric setting -> the laptop's own camera, by name
+    assert app.camera.get() == "FaceTime HD Camera" and app.s["camera"] == "FaceTime HD Camera", app.camera.get()
+    assert "OBS Virtual Camera" not in app.camera.cget("values")
+    app.camera.set("Juri Camera"); app.on_camera()
+    assert load_settings(Path(d) / "settings.json")["camera"] == "Juri Camera"
     app.update()
     app.toggle_run(); assert app.engine.running
     app.engine.error = "Camera 0 gave no picture."; app.poll()
     assert not app.engine.running and app.start_label() == "START"
     app.destroy()
+cv2.videoio_registry.enumerateDevices = real_enum
 
 print("ok")

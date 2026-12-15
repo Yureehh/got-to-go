@@ -75,7 +75,7 @@ On macOS, open OBS once and click **Start Virtual Camera**. macOS asks you to ap
 
 ## Usage
 
-Open g2g, pick an effect, a camera and a mode, and press **START**. Then in Teams (or Zoom, or Meet): pick **OBS Virtual Camera** as your camera and set background effects to **None**. Don't pick your real webcam in the call too: on Windows only one app can use it at a time, and it has to be this one.
+Open g2g, pick an effect, your camera (listed by name, e.g. *FaceTime HD Camera*; g2g's own OBS output is left out) and a mode, and press **START**. Then in Teams (or Zoom, or Meet): pick **OBS Virtual Camera** as your camera and set background effects to **None**. Don't pick your real webcam in the call too: on Windows only one app can use it at a time, and it has to be this one.
 
 The preview shows exactly what the call gets, plus your hand landmarks, the forehead zone, a hold bar, and **why the gesture isn't firing** ("ring not folded", "not on forehead", ...). None of the overlay reaches the call.
 
@@ -126,8 +126,9 @@ The sound plays on **your speakers**. Others hear it only if your mic picks it u
 Any argument skips the window and runs with a plain preview window instead.
 
 ```bash
-python g2g.py --cams                  # shows every camera with its number
-python g2g.py 1                       # real room mode, camera 1
+python g2g.py --cams                  # shows every camera with its name and number
+python g2g.py "FaceTime HD Camera"    # real room mode, camera by name (numbers shift when an iPhone or USB camera comes and goes)
+python g2g.py 1                       # or by number
 python g2g.py 1 --effect crows        # any effect id, or random
 python g2g.py 1 --bg                  # virtual backgrounds from the config folder
 python g2g.py 1 --bg ~/Pictures/beach.jpg

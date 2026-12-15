@@ -1,8 +1,8 @@
 """Sorry, They Need Me: two fingers on your forehead -> you vanish from Teams via OBS Virtual Camera.
 
 Usage: python g2g.py                    (the app window)
-       python g2g.py --cams              (shows every camera with its number)
-       python g2g.py N                   (uses camera N; B captures the empty room)
+       python g2g.py --cams              (shows every camera with its name and number)
+       python g2g.py N                   (uses camera N, or a name like "FaceTime HD Camera"; B captures the empty room)
        python g2g.py N --bg image.png    (replaces the background with an image, like Teams does)
        python g2g.py N --bg              (uses the config folder's backgrounds/ pool; N key = next)
        python g2g.py N --effect crows    (exit effect, or random; default from settings)
@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import cv2
@@ -221,7 +222,7 @@ class Teleport:
         return out
 
 
-CAM_HELP = ("Check that the app running Python has camera access (macOS: Privacy & Security -> Camera; "
+CAM_HELP = ("Check that g2g (or, from source, your terminal) has camera access (macOS: Privacy & Security -> Camera; "
                    "Windows: Settings -> Privacy -> Camera) and that nothing else is using the camera.")
 BG_EXT = {".png", ".jpg", ".jpeg", ".mp4", ".mov"}
 
@@ -279,14 +280,32 @@ def window_closed(name):
         return True
 
 
+# The default Windows backend (MSMF) can take 10+ s to open; DirectShow is instant.
+CAM_API = {"win32": cv2.CAP_DSHOW, "darwin": cv2.CAP_AVFOUNDATION}.get(sys.platform, cv2.CAP_ANY)
+
+
 def open_camera(index):
-    if sys.platform != "win32":
-        return cv2.VideoCapture(index)
-    # The default Windows backend (MSMF) can take 10+ s to open; DirectShow is instant.
-    # MJPG because most USB webcams only do 720p at 30 fps compressed.
-    cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap = cv2.VideoCapture(index, CAM_API)
+    if sys.platform == "win32":  # most USB webcams only do 720p at 30 fps compressed
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     return cap
+
+
+def list_cameras():
+    """{name: index}, without the OBS Virtual Camera (that's g2g's own output). Indexes shift
+    when a camera comes or goes (an iPhone via Continuity, a USB webcam), so the app keeps the
+    name and looks the index up right before opening. Needs no camera permission."""
+    found = {}
+    for d in cv2.videoio_registry.enumerateDevices(CAM_API):
+        name = d.cam_name or f"Camera {d.cam_idx}"
+        if "OBS Virtual Camera" not in name:
+            found[name if name not in found else f"{name} ({d.cam_idx})"] = d.cam_idx
+    return found
+
+
+def camera_index(cam):
+    """cam is an index (CLI, old settings) or a name from list_cameras(); None if not connected."""
+    return cam if isinstance(cam, int) else list_cameras().get(cam)
 
 
 def grab(index):
@@ -297,16 +316,12 @@ def grab(index):
     return f if ok else None
 
 
-def list_cameras():
-    return [i for i in range(5) if grab(i) is not None]
-
-
 def show_cams():
     shots = []
-    for i in range(5):
+    for name, i in list_cameras().items():
         if (f := grab(i)) is not None:
             f = cv2.resize(f, (426, 240))
-            cv2.putText(f, f"camera {i}", (10, 35), 0, 1.2, (0, 255, 0), 3)
+            cv2.putText(f, f"{i}: {name}", (10, 35), 0, 0.8, (0, 255, 0), 2)
             shots.append(f)
     if not shots:
         raise SystemExit("No cameras readable. " + CAM_HELP)
@@ -354,15 +369,27 @@ class Engine:
 
     def _loop(self, stop, cleanup):
         s, camera = self.settings, self.settings["camera"]
-        cap = open_camera(camera)
-        cleanup.callback(cap.release)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        cap.set(cv2.CAP_PROP_FPS, 30)
+        label = camera if isinstance(camera, str) else f"Camera {camera}"
+
+        def open_cap():  # looks the index up again each time: it shifts when cameras come and go
+            index = camera_index(camera)
+            if index is None:
+                raise RuntimeError(f"{label} isn't connected. Pick another camera.")
+            c = open_camera(index)
+            c.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+            c.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            c.set(cv2.CAP_PROP_FPS, 30)
+            return c
+        cap = open_cap()
+        cleanup.callback(lambda: cap.release())  # late-bound: releases whichever cap is current
         ok, frame = cap.read()
         if not ok:
-            raise RuntimeError(f"Camera {camera} gave no picture. " + CAM_HELP)
+            raise RuntimeError(f"{label} gave no picture. " + CAM_HELP)
         H, W = frame.shape[:2]
+        # mediapipe's unused drawing helpers import matplotlib, which rebuilds its font cache
+        # (~20 s) on every launch of the frozen app: hand it an empty module instead
+        for m in ("matplotlib", "matplotlib.pyplot"):
+            sys.modules.setdefault(m, types.ModuleType(m))
         import mediapipe as mp  # after the camera check: a cold first import takes seconds
         import pyvirtualcam
         from mediapipe.tasks.python import BaseOptions, vision
@@ -429,8 +456,12 @@ class Engine:
 
         while not stop.is_set():
             ok, frame = cap.read()
+            if not ok:  # reopen once: macOS cameras can drop after a pause, USB ones hiccup
+                cap.release()
+                cap = open_cap()
+                ok, frame = cap.read()
             if not ok:
-                raise RuntimeError(f"Camera {camera} stopped giving pictures. " + CAM_HELP)
+                raise RuntimeError(f"{label} stopped giving pictures. " + CAM_HELP)
             now = time.monotonic()
             fps, last = 0.9 * fps + 0.1 / max(now - last, 1e-6), now
 
@@ -570,8 +601,8 @@ if __name__ == "__main__":
         gui.main()
         sys.exit()
     ap = argparse.ArgumentParser()
-    ap.add_argument("camera", nargs="?", type=int)
-    ap.add_argument("--cams", action="store_true", help="show every camera with its number")
+    ap.add_argument("camera", nargs="?", help="number or name, see --cams")
+    ap.add_argument("--cams", action="store_true", help="show every camera with its name and number")
     ap.add_argument("--bg", nargs="?", const="",
                     help="background image/video, or a folder (default: the config folder's backgrounds/); N cycles")
     ap.add_argument("--effect", choices=[*EFFECTS, RANDOM])
@@ -582,7 +613,7 @@ if __name__ == "__main__":
         sys.exit()
     s = load_settings()  # CLI values override, but aren't saved
     if args.camera is not None:
-        s["camera"] = args.camera
+        s["camera"] = int(args.camera) if args.camera.isdigit() else args.camera
     if args.effect:
         s["effect"] = args.effect
     s["mode"], s["bg"] = ("bg" if args.bg is not None else "room"), args.bg or ""  # not inherited from the GUI

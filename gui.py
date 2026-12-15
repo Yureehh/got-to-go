@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 import cv2
 
 from effects import EFFECTS, RANDOM, RANDOM_NAME
-from g2g import Engine, config_dir, list_cameras, load_settings, save_settings
+from g2g import Engine, config_dir, grab, list_cameras, load_settings, save_settings
 
 BG, SURFACE, TEXT, MUTED, ACCENT, STOP = "#16161d", "#22222c", "#e8e8f0", "#8a8a9a", "#ff5c39", "#3a3a48"
 PREVIEW_W, PREVIEW_H = 480, 270
@@ -88,7 +88,7 @@ class App(tk.Tk):
         self.effect.grid(row=2, column=1, sticky="ew", pady=4)
 
         row(3, "Camera")
-        self.camera = ttk.Combobox(f, state="disabled", values=[], takefocus=0)
+        self.camera = ttk.Combobox(f, state="disabled", values=[], takefocus=0, postcommand=self.refresh_cameras)
         self.camera.set("Looking for cameras…")
         self.camera.bind("<<ComboboxSelected>>", self.on_camera)
         self.camera.grid(row=3, column=1, sticky="ew", pady=4)
@@ -140,7 +140,7 @@ class App(tk.Tk):
         self.focus_set()  # so Space/B/N reach the window again
 
     def on_camera(self, _=None):
-        self.s["camera"] = self.cams[self.camera.current()]
+        self.s["camera"] = self.camera.get()  # by name: indexes shift when an iPhone or USB camera comes and goes
         self.save()
         self.focus_set()
 
@@ -185,22 +185,30 @@ class App(tk.Tk):
         if self.on:  # don't fight the running engine for the camera; look again after STOP
             self.after(3000, self.find_cameras)
             return
-        self.cams = list_cameras()
-        if not self.cams:
+        cams = list_cameras()
+        if not cams:
             self.camera.set("No camera found")
-            # keep looking: the macOS permission prompt can sit unanswered for minutes
-            self.say("No camera yet. Allow camera access if asked (System Settings → Privacy & Security → "
-                     "Camera), and close other apps using it. Still looking…", error=True)
+            self.say("No camera found. Plug one in; still looking…", error=True)
             self.after(3000, self.find_cameras)
             return
-        if self.s["camera"] not in self.cams:
-            self.s["camera"] = self.cams[0]
-            self.save()
-        self.camera.configure(values=[f"Camera {i}" for i in self.cams])
-        self.camera.current(self.cams.index(self.s["camera"]))
+        self.refresh_cameras(cams)
         self.set_running(self.on)
-        if not self.on:
-            self.say("")
+        self.say("")
+        # one frame on this (main) thread: macOS only shows its camera-access prompt from here
+        grab(cams[self.camera.get()])
+
+    def refresh_cameras(self, cams=None):
+        """Fill the dropdown by name; also runs each time it opens, so a new camera shows up."""
+        if self.on:
+            return
+        cams = cams or list_cameras()
+        self.cams = list(cams)
+        self.camera.configure(values=self.cams)
+        if self.s["camera"] in cams:
+            self.camera.set(self.s["camera"])
+        elif self.cams:  # saved camera missing (or an old number): the laptop's own if there is one, not saved
+            self.camera.set(next((n for n in self.cams if "FaceTime" in n or "Integrated" in n), self.cams[0]))
+            self.s["camera"] = self.camera.get()
 
     # --- run state ---
     def start_label(self):

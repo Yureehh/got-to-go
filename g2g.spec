@@ -9,6 +9,7 @@ VERSION = os.environ["GITHUB_REF_NAME"].lstrip("v") if os.environ.get("GITHUB_RE
 a = Analysis(
     ["g2g.py"],
     datas=[("models", "models")] + collect_data_files("mediapipe"),
+    excludes=["matplotlib"],  # only mediapipe's unused drawing helpers want it; g2g.py stubs it
 )
 pyz = PYZ(a.pure)
 exe = EXE(
