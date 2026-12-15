@@ -188,12 +188,10 @@ class App(tk.Tk):
         self.cams = list_cameras()
         if not self.cams:
             self.camera.set("No camera found")
-            self.tries = getattr(self, "tries", 0) + 1
-            if self.tries < 10:  # macOS: the first open only triggers the permission prompt
-                self.say("Waiting for camera access… (allow it if asked)")
-                self.after(3000, self.find_cameras)
-            else:
-                self.say("No camera found. Check camera access and that no other app is using it.", error=True)
+            # keep looking: the macOS permission prompt can sit unanswered for minutes
+            self.say("No camera yet. Allow camera access if asked (System Settings → Privacy & Security → "
+                     "Camera), and close other apps using it. Still looking…", error=True)
+            self.after(3000, self.find_cameras)
             return
         if self.s["camera"] not in self.cams:
             self.s["camera"] = self.cams[0]
