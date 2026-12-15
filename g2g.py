@@ -70,12 +70,15 @@ def load_settings(path=None):
         if s["effect"] not in EFFECTS and s["effect"] != RANDOM:
             s["effect"] = "transmission"
         return s
-    except (OSError, ValueError, AttributeError):  # missing, bad JSON, or not an object
+    except (OSError, ValueError, AttributeError, TypeError):  # missing, bad JSON, not an object, unhashable value
         return dict(DEFAULTS)
 
 
 def save_settings(s, path=None):
-    (path or config_dir() / "settings.json").write_text(json.dumps(s, indent=2))
+    path = path or config_dir() / "settings.json"
+    tmp = path.with_suffix(".tmp")  # write then rename, so a crash mid-write can't wipe the settings
+    tmp.write_text(json.dumps(s, indent=2))
+    os.replace(tmp, path)
 
 
 MODELS = resource("models")
@@ -241,7 +244,10 @@ def load_bg(path, size):
                 last = f  # else keep the last good frame
             return cv2.resize(last, size)  # one video frame per camera frame, so speed follows our fps
         return next_frame
-    pic = cv2.imread(str(path))
+    try:  # imdecode, not imread: imread can't open non-ASCII paths on Windows
+        pic = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, ValueError):
+        pic = None
     if pic is None:
         raise RuntimeError(f"Can't read background image: {path}")
     pic = cv2.resize(pic, size)  # non-16:9 images get stretched
@@ -347,10 +353,6 @@ class Engine:
             self.running = False
 
     def _loop(self, stop, cleanup):
-        import mediapipe as mp
-        import pyvirtualcam
-        from mediapipe.tasks.python import BaseOptions, vision
-
         s, camera = self.settings, self.settings["camera"]
         cap = open_camera(camera)
         cleanup.callback(cap.release)
@@ -361,6 +363,9 @@ class Engine:
         if not ok:
             raise RuntimeError(f"Camera {camera} gave no picture. " + CAM_HELP)
         H, W = frame.shape[:2]
+        import mediapipe as mp  # after the camera check: a cold first import takes seconds
+        import pyvirtualcam
+        from mediapipe.tasks.python import BaseOptions, vision
 
         pool, pick, next_bg = [], 0, None
         if s["mode"] == "bg":
@@ -375,18 +380,19 @@ class Engine:
         print("Loading models...")
         with quiet_stderr():
             segmenter = cleanup.enter_context(vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
-                base_options=BaseOptions(model_asset_path=str(MODELS / "selfie_segmenter.tflite")),
+                base_options=BaseOptions(model_asset_buffer=(MODELS / "selfie_segmenter.tflite").read_bytes()),
                 running_mode=video, output_confidence_masks=True)))
             hands = cleanup.enter_context(vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=str(MODELS / "hand_landmarker.task")),
+                base_options=BaseOptions(model_asset_buffer=(MODELS / "hand_landmarker.task").read_bytes()),
                 running_mode=video, num_hands=2, min_hand_detection_confidence=MIN_CONF,
                 min_hand_presence_confidence=MIN_CONF, min_tracking_confidence=MIN_CONF)))
             faces = cleanup.enter_context(vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
-                base_options=BaseOptions(model_asset_path=str(MODELS / "blaze_face_short_range.tflite")),
+                base_options=BaseOptions(model_asset_buffer=(MODELS / "blaze_face_short_range.tflite").read_bytes()),
                 running_mode=video, min_detection_confidence=MIN_CONF)))
         for effect_id in EFFECTS:  # generate missing sounds now, so the first teleport doesn't stutter
             sound_path(effect_id)
 
+        cam_err = ""
         try:
             cam = pyvirtualcam.Camera(W, H, 30, fmt=pyvirtualcam.PixelFormat.BGR)
             cleanup.callback(cam.close)
@@ -394,6 +400,7 @@ class Engine:
         except RuntimeError as e:
             cam = None
             print(f"No virtual camera ({e}). Preview only.")
+            cam_err = "No virtual camera: install OBS and start its Virtual Camera once"
 
         rec = None
         if self.record:  # written at a nominal 20 fps; the real rate is printed on exit
@@ -496,7 +503,8 @@ class Engine:
                     print(msg)
                 elif (used := tp.toggle(s["effect"], now)):
                     if s["sound"]:
-                        play_sound(sound_path(used))
+                        # own thread: Windows MCI open blocks long enough to eat a short effect
+                        threading.Thread(target=play_sound, args=(sound_path(used),), daemon=True).start()
                     print(f"{now - start:7.1f}s {tp.state} {used} ({'gesture' if fire else 'key'})")
 
             # output frame
@@ -524,7 +532,7 @@ class Engine:
             cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
             cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
             self.preview = dbg
-            self.status = f"{tp.state} · {fps:.0f} fps · {why}" + (f" · {msg}" if bg_at is not None or bg is None else "") + (f" · {bg_err}" if bg_err else "")
+            self.status = f"{tp.state} · {fps:.0f} fps · {why}" + (f" · {msg}" if bg_at is not None or bg is None else "") + (f" · {bg_err}" if bg_err else "") + (f" · {cam_err}" if cam_err else "")
             if rec:
                 rec[0].write(out)
                 rec[1].write(dbg)

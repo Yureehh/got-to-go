@@ -9,7 +9,7 @@
 ![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-hands%20%2B%20face%20%2B%20segmentation-0097A7?logo=google&logoColor=white)
 ![macOS | Windows](https://img.shields.io/badge/macOS%20%7C%20Windows-OBS%20Virtual%20Camera-555555?logo=obsstudio&logoColor=white)
-[![tests](https://github.com/Yureehh/g2g/actions/workflows/test.yml/badge.svg)](https://github.com/Yureehh/g2g/actions/workflows/test.yml)
+[![tests](https://github.com/Yureehh/got-to-go/actions/workflows/test.yml/badge.svg)](https://github.com/Yureehh/got-to-go/actions/workflows/test.yml)
 ![Runs locally](https://img.shields.io/badge/runs-100%25%20locally-2ea44f)
 
 </div>
@@ -35,7 +35,7 @@ Every effect has its own sound. Only you animate; the room stays still.
 
 ## Download
 
-Grab the zip for your OS from [Releases](https://github.com/Yureehh/g2g/releases), unzip, run. The app isn't signed, so the first launch needs one extra click:
+Grab the zip for your OS from [Releases](https://github.com/Yureehh/got-to-go/releases), unzip, run. The app isn't signed, so the first launch needs one extra click:
 
 - **macOS:** open it once and let it fail. Then System Settings → Privacy & Security → **Open Anyway** (older macOS: right-click → **Open**). Or skip the clicking: `xattr -dr com.apple.quarantine g2g.app`. Then allow camera access.
 - **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.

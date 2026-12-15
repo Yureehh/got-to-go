@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 
 import tempfile
@@ -75,19 +76,21 @@ with tempfile.TemporaryDirectory() as d:
     assert s["effect"] == "crows" and "old_key" not in s and s["camera"] == 0
     save_settings({**DEFAULTS, "camera": 2}, p)
     assert load_settings(p)["camera"] == 2
+    p.write_text('{"effect": []}')
+    assert load_settings(p) == DEFAULTS                         # unhashable value
 
 # --- Engine: a missing camera surfaces as error, stop is idempotent, restart works ---
 import time
 from g2g import Engine, DEFAULTS
 e = Engine({**DEFAULTS, "camera": 99})
 e.start()
-for _ in range(100):
+for _ in range(600):  # 60 s: CI runners are slow
     if not e.running: break
     time.sleep(0.1)
 assert e.error and "Camera 99" in e.error and not e.running, e.error
 e.stop(); e.stop()               # stop twice: no exception
 e.start()                        # restart after failure: same clean error, no hang
-for _ in range(100):
+for _ in range(600):  # 60 s: CI runners are slow
     if e.error and not e.running: break
     time.sleep(0.1)
 assert not e.running
@@ -103,6 +106,10 @@ with tempfile.TemporaryDirectory() as d:
             raise AssertionError("expected RuntimeError")
         except RuntimeError as err:
             assert name in str(err)
+    f = Path(d) / "café.png"                                     # non-ASCII path (Windows imread can't)
+    cv2.imwrite(str(Path(d) / "x.png"), np.zeros((10, 20, 3), np.uint8))
+    (Path(d) / "x.png").rename(f)
+    assert load_bg(f, (64, 36))().shape == (36, 64, 3)
 
 # --- GUI smoke: start, engine error resets the button (temp settings, never the real config) ---
 import gui

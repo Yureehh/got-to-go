@@ -1,5 +1,6 @@
 """The g2g window: preview, settings and a big START button around g2g.Engine."""
 import base64
+import os
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -181,6 +182,9 @@ class App(tk.Tk):
         self.bg_label.configure(text=Path(self.s["bg"]).name if self.s["bg"] else "backgrounds/ (config folder)")
 
     def find_cameras(self):
+        if self.on:  # don't fight the running engine for the camera; look again after STOP
+            self.after(3000, self.find_cameras)
+            return
         self.cams = list_cameras()
         if not self.cams:
             self.camera.set("No camera found")
@@ -257,7 +261,10 @@ class App(tk.Tk):
 
 
 def main():
-    App().mainloop()
+    app = App()
+    app.mainloop()
+    if app.engine and app.engine._thread and app.engine._thread.is_alive():
+        os._exit(0)  # worker still in MediaPipe after stop()'s 3 s wait: a normal exit can hang
 
 
 if __name__ == "__main__":

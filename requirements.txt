@@ -1,4 +1,4 @@
 mediapipe==1.2.0
 numpy==2.5.4
-opencv-python==5.0.0.93
+opencv-contrib-python==5.1.0.95  # what mediapipe installs anyway; two cv2 packages would clash
 pyvirtualcam==0.15.0
