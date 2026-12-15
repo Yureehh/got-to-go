@@ -10,6 +10,7 @@ Keys (debug window focused): B = capture background, Space = manual teleport, N 
 Sound: config folder sounds/<effect>.mp3|m4a|wav if present, else generated on first use.
 """
 import argparse
+import collections
 import contextlib
 import json
 import math
@@ -32,16 +33,16 @@ from effects import EFFECTS, RANDOM
 HOLD_S = 0.5          # gesture must be held this long
 RELEASE_S = 0.3       # hand must leave the gesture this long to re-arm
 COOLDOWN_S = 0.5      # extra wait after re-arm
-TIPS_TOGETHER = 0.35  # max distance index tip <-> middle tip
+TIPS_TOGETHER = 0.25  # Goku/Itachi/badge: index and middle tips at most this far apart, in hand sizes (wrist -> middle knuckle 2)
 EXTENDED = 1.1        # tip farther from wrist than PIP by this factor
 ZONE_SIDE = 0.3       # forehead zone extends this much beyond face box (temples)
 ZONE_ABOVE = 0.7      # ...and this much above the face box top (BlazeFace's box starts near the eyebrows)
-GRACE_S = 0.15        # a gesture lost for less than this still counts (detection flicker)
+HOLD_SHARE = 0.7      # ...in this share of the frames (tracking blinks, border flicker)
 CHIN = 1.3            # face zone (Itachi seal) ends this far below the face box top; the chest starts there
 MOUTH_SIDE = 0.3      # Itachi seal: fingers within this of the face's middle (not resting on a cheek)
 CHEST_SIDE = 1.0      # badge tap: fingers within this of the face's middle, sideways
 # hand-relative knobs, in palm lengths (wrist -> middle knuckle)
-V_SPREAD = 0.3        # V sign: index and middle tips at least this far apart
+V_SPREAD = 0.35       # V sign: tips at least this far apart, in hand sizes; between the two is no gesture, so they never mix
 SNAP_PINCH = 0.25     # snap set-up: thumb tip this close to the middle tip
 SNAP_OPEN = 0.5       # snap done: middle folded and its tip this far from the thumb tip
 SNAP_S = 0.4          # ...within this long of the set-up
@@ -51,6 +52,7 @@ MIN_CONF = 0.3        # MediaPipe confidence: lower = keeps tracking a hand that
 DETECT_W = 640        # MediaPipe runs on frames this wide
 BG_FRAMES = 30        # frames for the background median
 BG_COUNTDOWN_S = 5
+ROOM_MARGIN = np.ones((25, 25), np.uint8)  # pixels this close to you aren't trusted as room (segmentation halo)
 
 
 
@@ -127,7 +129,7 @@ def gesture_fail(pts, face, world=None):
         return "ring not folded"
     if not folded(PINKY_TIP, PINKY_PIP):
         return "pinky not folded"
-    if math.dist(pts[INDEX_TIP], pts[MIDDLE_TIP]) > TIPS_TOGETHER * fw:
+    if d(INDEX_TIP, MIDDLE_TIP) > TIPS_TOGETHER * d(WRIST, MIDDLE_PIP):  # hand-relative: was face-relative, too loose
         return "fingers apart"
     tx = (pts[INDEX_TIP][0] + pts[MIDDLE_TIP][0]) / 2
     ty = (pts[INDEX_TIP][1] + pts[MIDDLE_TIP][1]) / 2
@@ -171,41 +173,54 @@ class GestureReader:
             if all(down):
                 self.fist_at, self.fist_y = now, pts[WRIST][1]
 
-        if face and len(shapes) == 2 and all(all(up) and pts[MIDDLE_TIP][1] < face[3] for pts, _, up, *_ in shapes):
+        # both open hands up, fingertips above the bottom of the face (was: above the eyes; a laptop
+        # camera cuts off hands raised over your head)
+        if face and len(shapes) == 2 and all(all(up) and pts[MIDDLE_TIP][1] <= face[1] + face[2] for pts, _, up, *_ in shapes):
             return "ragequit"
         for pts, world, up, down, d, palm in shapes:
             two = up[0] and up[1] and down[2] and down[3]
             pointing_up = pts[INDEX_TIP][1] < pts[INDEX_PIP][1] and pts[MIDDLE_TIP][1] < pts[MIDDLE_PIP][1]
-            if two and pointing_up and d(INDEX_TIP, MIDDLE_TIP) > V_SPREAD * palm:
-                return "peaceout"
-            if not face:
-                continue
-            why = gesture_fail(pts, face, world)
-            if why is None:
+            # a place (forehead, mouth, chest) beats the V: fingers a bit apart on the forehead
+            # are still Goku, and flipping between the two would restart the hold forever
+            why = gesture_fail(pts, face, world) if face else None
+            if face and why is None:
                 return "transmission"
-            if why != "not on forehead":
-                continue
-            fx, fy, fw, _ = face
-            tx = (pts[INDEX_TIP][0] + pts[MIDDLE_TIP][0]) / 2
-            ty = (pts[INDEX_TIP][1] + pts[MIDDLE_TIP][1]) / 2
-            mid = fx + fw / 2
-            if pointing_up and ty <= fy + CHIN * fw and abs(tx - mid) <= MOUTH_SIDE * fw:
-                return "crows"
-            if ty > fy + CHIN * fw and abs(tx - mid) <= CHEST_SIDE * fw:
-                return "beam"
+            if why == "not on forehead":
+                fx, fy, fw, _ = face
+                tx = (pts[INDEX_TIP][0] + pts[MIDDLE_TIP][0]) / 2
+                ty = (pts[INDEX_TIP][1] + pts[MIDDLE_TIP][1]) / 2
+                mid = fx + fw / 2
+                if pointing_up and ty <= fy + CHIN * fw and abs(tx - mid) <= MOUTH_SIDE * fw:
+                    return "crows"
+                if ty > fy + CHIN * fw and abs(tx - mid) <= CHEST_SIDE * fw:
+                    return "beam"
+            if two and pointing_up and d(INDEX_TIP, MIDDLE_TIP) > V_SPREAD * d(WRIST, MIDDLE_PIP):
+                return "peaceout"
         return None
 
 
 class GestureArm:
     """Fires once per gesture: hold -> fire -> lock until released for RELEASE_S -> cooldown.
-    `active` is the gesture seen (an effect id, or True), falsy for none; update returns what fired."""
+    `active` is the gesture seen (an effect id, or True), falsy for none; update returns what fired.
+    Held = the same gesture in HOLD_SHARE of the frames over the last HOLD_S: a vote, so tracking
+    blinks and a hand on the border between two zones (forehead / mouth) don't restart the count."""
 
     def __init__(self):
-        self.since = self.held = None
-        self.last_seen = 0.0
+        self.hist = collections.deque()  # (time, gesture) over the last HOLD_S
         self.released_since = None
         self.locked = False
         self.ready_at = 0.0
+
+    def reset(self):
+        self.hist.clear()
+
+    def _vote(self, now):
+        seen = [a for _, a in self.hist if a]
+        if not seen:
+            return None, 0.0
+        best = max(set(seen), key=seen.count)
+        span = min(1.0, (now - self.hist[0][0]) / (HOLD_S * 0.9))  # how full the window is
+        return best, span * seen.count(best) / len(self.hist)
 
     def update(self, active, now, instant=False):
         if self.locked:
@@ -217,26 +232,24 @@ class GestureArm:
                 self.locked, self.ready_at = False, now + COOLDOWN_S
             return False
         if now < self.ready_at:
-            self.since = None
+            self.hist.clear()
             return False
         if active and instant:  # a movement (snap, throw): it already happened, no hold
-            self.locked, self.since, self.released_since = True, None, None
+            self.locked, self.released_since = True, None
+            self.hist.clear()
             return active
-        if active:
-            if active != self.held:  # a different gesture restarts the hold
-                self.since, self.held = None, active
-            self.last_seen = now
-            if self.since is None:
-                self.since = now
-        elif self.since is not None and now - self.last_seen > GRACE_S:
-            self.since = None
-        if self.since is not None and now - self.since >= HOLD_S:
-            self.locked, self.since, self.released_since = True, None, None
-            return self.held
+        self.hist.append((now, active))
+        while now - self.hist[0][0] > HOLD_S:
+            self.hist.popleft()
+        best, score = self._vote(now)
+        if best and score >= HOLD_SHARE:
+            self.locked, self.released_since = True, None
+            self.hist.clear()
+            return best
         return False
 
     def progress(self, now):
-        return 0.0 if self.since is None else min(1.0, (now - self.since) / HOLD_S)
+        return min(1.0, self._vote(now)[1] / HOLD_SHARE)
 
 
 def composite(frame, bg, person):
@@ -268,6 +281,20 @@ def play_sound(path):
         mci("play teleport", None, 0, None)
     elif shutil.which("paplay"):
         subprocess.Popen(["paplay", str(path)])
+
+
+def fill_room(plate, seen):
+    """The room as far as the camera has seen it; the spot never seen (behind you) is
+    inpainted from around it. Rough there, but needs no "leave the frame" step."""
+    room = plate.copy()
+    if seen.all():
+        return room
+    h, w = plate.shape[:2]
+    sw, sh = 320, 320 * h // w  # inpainting is slow at full size, and the fill is blurry anyway
+    hole = cv2.resize((~seen).astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST)
+    filled = cv2.resize(cv2.inpaint(cv2.resize(plate, (sw, sh)), hole, 5, cv2.INPAINT_TELEA), (w, h))
+    room[~seen] = filled[~seen]
+    return room
 
 
 def can_toggle(bg):
@@ -422,6 +449,8 @@ class Engine:
     def __init__(self, settings, record=None):
         self.settings, self.record = dict(settings), record
         self.running, self.preview, self.status, self.error = False, None, "", None
+        self.gesture, self.state = None, "VISIBLE"  # for the UI: what the hands show, and whether you're on camera
+        self.text_overlay = True  # the GUI says it in its own widgets, the CLI window draws it on the frame
         self._q, self._stop, self._thread = queue.Queue(), threading.Event(), None
 
     def start(self):
@@ -528,9 +557,10 @@ class Engine:
             cleanup.callback(saved)
             print(f"Recording to {self.record}-clean.mp4 / {self.record}-debug.mp4: quit to save")
 
-        arm, reader = GestureArm(), GestureReader()
+        arm, reader, seen = GestureArm(), GestureReader(), None
         blocked, blocked_until = "", 0.0
-        bg = None
+        bg = None  # the room from Capture room (B): exact
+        plate = seen_px = auto_room = None  # ...or built on the fly from what you don't cover
         bg_at, samples, bg_err = None, [], ""
         tp = Teleport()
         face = None
@@ -579,11 +609,21 @@ class Engine:
             active = gesture is not None
             why = (EFFECTS[gesture].name if active else
                    "no hand" if not hand_pts else "no face" if face is None else "no gesture")
+            if gesture != seen and not busy:  # log changes only: the terminal (or a log file) shows what it saw
+                seen = gesture
+                print(f"{now - start:7.1f}s sees {gesture or why}")
             if busy:
                 why = "teleporting"
             mask = cv2.resize(np.squeeze(segmenter.segment_for_video(img, ts).confidence_masks[0].numpy_view()),
                               (W, H)).astype(np.float32)
             mask = np.clip((mask - 0.1) / 0.8, 0, 1).astype(np.float32)  # crush the faint halo
+            if not next_bg and bg is None and bg_at is None and tp.state == "VISIBLE":
+                free = cv2.erode((mask < 0.1).astype(np.uint8), ROOM_MARGIN) > 0  # keep clear of your outline
+                if plate is None:
+                    plate, seen_px = frame.copy(), free
+                else:
+                    np.copyto(plate, frame, where=free[..., None])
+                    seen_px |= free
             live = frame
             if next_bg:
                 bg = next_bg()
@@ -616,8 +656,11 @@ class Engine:
                 elif cmd == "sound":
                     s["sound"] = arg
             if toggle:
-                arm.since = None  # a half-held gesture shouldn't fire right after the effect
-                if (msg := can_toggle(bg)):
+                arm.reset()  # a half-held gesture shouldn't fire right after the effect
+                if bg is None and plate is not None and tp.state == "VISIBLE":
+                    auto_room = fill_room(plate, seen_px)  # the room as of now, for this vanish
+                room = bg if bg is not None else auto_room
+                if (msg := can_toggle(room)):
                     print(msg)
                     blocked, blocked_until = msg, now + 4  # shown in the window too, not just the terminal
                 elif (used := tp.toggle(toggle, now)):
@@ -627,7 +670,7 @@ class Engine:
                     print(f"{now - start:7.1f}s {tp.state} {used} ({'gesture' if fire else 'key'})")
 
             # output frame
-            out = tp.frame(live, bg, mask, now)
+            out = tp.frame(live, bg if bg is not None else auto_room, mask, now)
             if cam:
                 cam.send(out)
 
@@ -645,12 +688,13 @@ class Engine:
                 left = bg_at - now
                 msg = f"Leave the frame! {left:.1f}s" if left > 0 else f"Capturing {len(samples)}/{BG_FRAMES}"
             else:
-                msg = "B: capture background" if bg is None else "Space / gesture: teleport"
-            cv2.putText(dbg, f"{tp.state}  {fps:.0f} fps  {'cam' if cam else 'NO CAM'}", (10, 25), 0, 0.6, (255, 255, 255), 2)
-            cv2.putText(dbg, msg, (10, 50), 0, 0.6, (255, 255, 255), 2)
+                msg = "B: capture the room for a cleaner vanish" if bg is None else "Space / gesture: teleport"
+            if self.text_overlay:
+                cv2.putText(dbg, f"{tp.state}  {fps:.0f} fps  {'cam' if cam else 'NO CAM'}", (10, 25), 0, 0.6, (255, 255, 255), 2)
+                cv2.putText(dbg, msg, (10, 50), 0, 0.6, (255, 255, 255), 2)
+                cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
             cv2.rectangle(dbg, (10, dh - 20), (10 + int(200 * arm.progress(now)), dh - 10), (0, 255, 0), -1)
-            cv2.putText(dbg, why, (220, dh - 10), 0, 0.6, (0, 255, 0) if active else (0, 200, 255), 2)
-            self.preview = dbg
+            self.preview, self.gesture, self.state = dbg, gesture, tp.state
             if now < blocked_until:
                 self.status = blocked
             else:

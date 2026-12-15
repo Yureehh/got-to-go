@@ -79,6 +79,10 @@ def read(hands, face=(200, 100, 100, 150), now=0.0, r=None):
     return r.read([h[0] for h in hands], [h[1] for h in hands], face, now)
 
 assert read([hand(250, 220)]) == "transmission"                     # two fingers on the forehead
+assert read([hand(250, 220, spread=0.05)]) == "transmission"        # ...a bit apart: still Goku
+assert read([hand(250, 220, spread=0.6)]) == "peaceout"             # a V up by the forehead is a V (seen live as Goku)
+assert read([hand(250, 290, spread=0.6)]) == "peaceout"             # ...and in front of the mouth, not Itachi
+assert read([hand(250, 220, spread=0.12)]) is None                  # half-open: neither, so the two never flicker
 assert read([hand(250, 290)]) == "crows"                            # ...in front of the mouth
 assert read([hand(250, 400)]) == "beam"                             # ...on the chest
 assert read([hand(295, 290)]) is None                               # ...resting on the cheek: nothing
@@ -87,6 +91,10 @@ assert read([hand(250, 300, spread=0.6)], face=None) == "peaceout"  # V needs no
 assert read([hand(120, 230, up=("index", "middle", "ring", "pinky")),
              hand(380, 230, up=("index", "middle", "ring", "pinky"))]) == "ragequit"   # both hands up
 assert read([hand(120, 230, up=("index", "middle", "ring", "pinky"))]) is None           # one open hand: nothing
+assert read([hand(120, 300, up=("index", "middle", "ring", "pinky")),
+             hand(380, 300, up=("index", "middle", "ring", "pinky"))]) == "ragequit"   # hands up at face height is enough
+assert read([hand(120, 420, up=("index", "middle", "ring", "pinky")),
+             hand(380, 420, up=("index", "middle", "ring", "pinky"))]) is None          # open hands down low: nothing
 assert read([hand(250, 300, up=())]) is None                         # a fist alone: nothing
 
 r = GestureReader()                                                  # snap: thumb on middle tip, then middle folds
@@ -111,9 +119,20 @@ arm = GestureArm()
 assert not any(arm.update("crows", i / 30) for i in range(10))      # 0.33 s of crows
 assert not any(arm.update("peaceout", 0.34 + i / 30) for i in range(10))  # switch: hold restarts
 assert arm.update("peaceout", 0.9) == "peaceout"
+arm = GestureArm()                                                   # Goku flickering with Itachi 1 frame in 4 (seen live)
+seq = ["transmission", "transmission", "transmission", "crows"] * 5
+assert [f for i, g in enumerate(seq) if (f := arm.update(g, i / 30))] == ["transmission"]
 arm = GestureArm()
 assert arm.update("dust", 0.0, instant=True) == "dust"
 assert not arm.update("dust", 0.1, instant=True)                     # locked until released
+
+# --- fill_room: the room as seen so far, the never-seen spot (behind you) filled from around it ---
+from g2g import fill_room
+plate = np.full((180, 320, 3), 90, np.uint8); plate[:, 160:] = 30
+seen = np.ones((180, 320), bool); seen[60:120, 140:180] = False; plate[~seen] = 255   # 255 = garbage where you sat
+room = fill_room(plate, seen)
+assert room.shape == plate.shape and (room[seen] == plate[seen]).all()
+assert room[~seen].max() < 120, room[~seen].max()                                      # filled from the room, not you
 
 live = np.full((72, 128, 3), 50, np.uint8)
 bg = np.full((72, 128, 3), 200, np.uint8)
@@ -197,6 +216,9 @@ with tempfile.TemporaryDirectory() as d:   # one window per process, like the re
     assert load_settings(Path(d) / "settings.json")["camera"] == "Juri Camera"
     app.update()
     app.toggle_run(); assert app.engine.running
+    app.engine.gesture, app.engine.state = "dust", "INVISIBLE"; app.poll()   # the seen gesture lights up
+    assert app.chips["dust"].cget("bg") == gui.ACCENT and app.chips["beam"].cget("bg") == gui.SURFACE
+    assert app.badge.cget("text") == "GONE"
     app.engine.error = "Camera 0 gave no picture."; app.poll()
     assert not app.engine.running and app.start_label() == "START"
     app.destroy()

@@ -20,7 +20,7 @@ It won't get you out of the meeting. It will make leaving it a lot more memorabl
 
 ## Effects
 
-Every effect has its own gesture, and all of them are always on: the gesture you make picks the exit. Space uses the effect chosen in the menu.
+Every effect has its own gesture, and all of them are always on: the gesture you make picks the exit. Space uses the effect card you clicked (outlined in orange).
 
 | Effect | Gesture | What they see |
 |---|---|---|
@@ -31,7 +31,7 @@ Every effect has its own gesture, and all of them are always on: the gesture you
 | Rage Quit | both hands up, open | RGB split and scanlines, then an old-TV collapse to a dot |
 | Beam Me Up | two fingers on your chest (the Star Trek badge) | Sparkle columns wipe you away, top to bottom |
 | Peace Out | V sign | You spin and shrink off into a corner, ending in a twinkle |
-| Random | Space or the menu only | One of the above, picked each time |
+| Random | Space only (click its card) | One of the above, picked each time |
 
 Held gestures need half a second; the snap and the smoke-bomb throw fire as soon as the move is done.
 
@@ -79,15 +79,15 @@ On macOS, open OBS once and click **Start Virtual Camera**. macOS asks you to ap
 
 ## Usage
 
-Open g2g, pick an effect, your camera (listed by name, e.g. *FaceTime HD Camera*; g2g's own OBS output is left out) and a mode, and press **START**. Then in Teams (or Zoom, or Meet): pick **OBS Virtual Camera** as your camera and set background effects to **None**. Don't pick your real webcam in the call too: on Windows only one app can use it at a time, and it has to be this one.
+Open g2g, pick your camera (listed by name, e.g. *FaceTime HD Camera*; g2g's own OBS output is left out) and a mode, and press **START**. Then in Teams (or Zoom, or Meet): pick **OBS Virtual Camera** as your camera and set background effects to **None**. Don't pick your real webcam in the call too: on Windows only one app can use it at a time, and it has to be this one.
 
-The preview shows exactly what the call gets, plus your hand landmarks, the forehead zone, a hold bar, and **which gesture it sees** (or "no hand", "no gesture"). None of the overlay reaches the call.
+The preview shows exactly what the call gets, plus your hand landmarks, the forehead zone and a hold bar. On the right, the effect cards: each says its gesture, and the one the camera sees **lights up orange**. A badge on the preview says whether you're on camera or gone. None of the overlay reaches the call.
 
 | Key | Does |
 |---|---|
 | gesture | vanish / come back, with that gesture's effect |
-| Space | same, with the menu's effect, for when your hands are busy |
-| B | capture the empty room (5 s countdown, get out of the shot). In "Real room" mode, do this first: nothing vanishes until g2g has seen the room without you |
+| Space | same, with the clicked card's effect, for when your hands are busy |
+| B | capture the empty room (5 s countdown, get out of the shot) for a cleaner vanish |
 | N | next background (virtual background mode) |
 | Q | quit |
 
@@ -97,7 +97,7 @@ Your choices are saved and come back next launch.
 
 | Mode | What's behind you | What people see when you vanish |
 |---|---|---|
-| Real room | your real room | your room, captured empty earlier (press **B**) |
+| Real room | your real room | your room. g2g builds it from whatever you're not covering, so it works right away; the spot right behind you, which it never saw, is filled in roughly. Press **B** and step out for 5 s once to get it exact |
 | Virtual bg | a background image or looping video | just the background |
 
 In virtual background mode the app cuts you out itself, which is why the call's own background must be **off**. Two programs doing segmentation on top of each other just gives you a flickering ghost.
@@ -165,10 +165,10 @@ The reference pose is on the right. In geometry:
 4. Tips somewhere on your forehead or temple.
 5. All of the above held for 0.5 s.
 
-Every distance is relative to your face width, so it works whether you're leaning in or slouching back.
+Where your hand is counts relative to your face width, and how far apart your fingers are relative to your hand size, so it works whether you're leaning in or slouching back. Fingers together (Goku, Itachi, badge) and spread (V) have a dead zone between them, so the two never flicker into each other.
 <br clear="right">
 
-Once it fires, it **locks** until you drop your hand. Holding the pose doesn't strobe you in and out of existence. A single dropped tracking frame doesn't reset the countdown either, because MediaPipe blinks sometimes.
+Once it fires, it **locks** until you drop your hand. Holding the pose doesn't strobe you in and out of existence. The half second is a vote: the gesture has to be seen in most frames, so a tracking blink or your hand slipping from forehead to mouth for a frame doesn't restart the countdown.
 
 Then the effect plays, 0.25 to 0.8 s depending on which one. Only you animate: the room stays put. While you're invisible the camera keeps watching, so any gesture brings you back, with the same effect in reverse.
 
