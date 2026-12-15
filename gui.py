@@ -3,12 +3,12 @@ import base64
 import os
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import cv2
 
 from effects import EFFECTS, RANDOM, RANDOM_NAME
-from g2g import Engine, config_dir, grab, list_cameras, load_settings, save_settings
+from g2g import GESTURES, Engine, config_dir, grab, list_cameras, load_settings, save_settings
 
 BG, SURFACE, TEXT, MUTED, ACCENT, STOP = "#16161d", "#22222c", "#e8e8f0", "#8a8a9a", "#ff5c39", "#3a3a48"
 PREVIEW_W, PREVIEW_H = 480, 270
@@ -119,6 +119,10 @@ class App(tk.Tk):
         self.sound = tk.BooleanVar(value=self.s["sound"])
         ttk.Checkbutton(extras, text="♪ Sound", variable=self.sound, command=self.on_sound,
                         style="Toolbutton", takefocus=0).pack(side="left")
+        ttk.Button(extras, text="Gestures", takefocus=0, command=lambda: messagebox.showinfo(
+            "Gestures", "\n".join(f"{EFFECTS[k].name}: {g}" for k, g in GESTURES.items()) +
+            "\n\nHold for half a second (the snap and the throw fire at once). The same or any gesture "
+            "brings you back.\nIn Real room mode, Capture room first.", parent=self)).pack(side="left", padx=(6, 0))
         self.capture = ttk.Button(extras, text="Capture room (B)", takefocus=0,
                                   command=lambda: self.engine and self.on and self.engine.capture_room())
         self.capture.pack(side="right")

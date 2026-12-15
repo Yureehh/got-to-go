@@ -56,6 +56,65 @@ world[18], world[20] = (0.03, -0.035, 0), (0.03, -0.02, 0)     # pinky folded
 short = [(x, y - 60) for x, y in short]                        # and on the forehead
 assert gesture_fail(short, face, world) is None, gesture_fail(short, face, world)
 
+# --- per-effect gestures on synthetic hands (pixels; world = same shape in meters) ---
+from g2g import GestureReader
+
+def hand(x, yw, up=("index", "middle"), spread=0.0, s=50, thumb_tip=None):
+    """A hand with its wrist at (x, yw), palm length s, the `up` fingers straight up, the rest folded."""
+    pts = [(x, yw)] * 21
+    for (mcp, pip, tip), dx in zip(((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20)), (-0.15, 0.05, 0.25, 0.45)):
+        name = ("index", "middle", "ring", "pinky")[(mcp - 5) // 4]
+        bx = x + dx * s
+        pts[mcp] = (bx, yw - s)
+        if name in up:
+            fan = (-1 if name == "index" else 1) * spread * s
+            pts[pip], pts[tip] = (bx + fan / 2, yw - 1.4 * s), (bx + fan, yw - 2 * s)
+        else:
+            pts[pip], pts[tip] = (bx, yw - 1.3 * s), (bx, yw - 0.8 * s)
+    pts[1], pts[2], pts[3], pts[4] = (x - 0.3 * s, yw - 0.3 * s), (x - 0.5 * s, yw - 0.5 * s), (x - 0.7 * s, yw - 0.7 * s), thumb_tip or (x - 0.8 * s, yw - 0.9 * s)
+    return pts, [(px / 1000, py / 1000, 0.0) for px, py in pts]
+
+def read(hands, face=(200, 100, 100, 150), now=0.0, r=None):
+    r = r or GestureReader()
+    return r.read([h[0] for h in hands], [h[1] for h in hands], face, now)
+
+assert read([hand(250, 220)]) == "transmission"                     # two fingers on the forehead
+assert read([hand(250, 290)]) == "crows"                            # ...in front of the mouth
+assert read([hand(250, 400)]) == "beam"                             # ...on the chest
+assert read([hand(295, 290)]) is None                               # ...resting on the cheek: nothing
+assert read([hand(250, 300, spread=0.6)]) == "peaceout"             # V sign
+assert read([hand(250, 300, spread=0.6)], face=None) == "peaceout"  # V needs no face
+assert read([hand(120, 230, up=("index", "middle", "ring", "pinky")),
+             hand(380, 230, up=("index", "middle", "ring", "pinky"))]) == "ragequit"   # both hands up
+assert read([hand(120, 230, up=("index", "middle", "ring", "pinky"))]) is None           # one open hand: nothing
+assert read([hand(250, 300, up=())]) is None                         # a fist alone: nothing
+
+r = GestureReader()                                                  # snap: thumb on middle tip, then middle folds
+pinch = hand(250, 300, up=("index",))                               # middle bent down onto the thumb tip
+pinch[0][12] = pinch[0][4] = (250 - 0.2 * 50, 300 - 1.2 * 50)
+pinch = (pinch[0], [(px / 1000, py / 1000, 0.0) for px, py in pinch[0]])
+assert read([pinch], now=1.0, r=r) is None
+assert read([hand(250, 300, up=("index",))], now=1.2, r=r) == "dust"
+r = GestureReader()                                                  # ...too slow is not a snap
+read([pinch], now=1.0, r=r)
+assert read([hand(250, 300, up=("index",))], now=1.8, r=r) is None
+
+r = GestureReader()                                                  # smoke bomb: fist, then open hand lower down
+assert read([hand(250, 250, up=())], now=2.0, r=r) is None
+assert read([hand(250, 330, up=("index", "middle", "ring", "pinky"))], now=2.3, r=r) == "smoke"
+r = GestureReader()                                                  # ...opening in place is not a throw
+read([hand(250, 250, up=())], now=2.0, r=r)
+assert read([hand(250, 255, up=("index", "middle", "ring", "pinky"))], now=2.3, r=r) is None
+
+# --- GestureArm with gesture ids: a different gesture restarts the hold; instant ones fire at once ---
+arm = GestureArm()
+assert not any(arm.update("crows", i / 30) for i in range(10))      # 0.33 s of crows
+assert not any(arm.update("peaceout", 0.34 + i / 30) for i in range(10))  # switch: hold restarts
+assert arm.update("peaceout", 0.9) == "peaceout"
+arm = GestureArm()
+assert arm.update("dust", 0.0, instant=True) == "dust"
+assert not arm.update("dust", 0.1, instant=True)                     # locked until released
+
 live = np.full((72, 128, 3), 50, np.uint8)
 bg = np.full((72, 128, 3), 200, np.uint8)
 

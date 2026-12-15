@@ -20,16 +20,20 @@ It won't get you out of the meeting. It will make leaving it a lot more memorabl
 
 ## Effects
 
-| Effect | What they see |
-|---|---|
-| Instant Transmission (Goku) | A wave warp and white streaks, then nothing |
-| Murder of Crows (Itachi) | You break into black crows and feathers that scatter and fly off |
-| Dust (the Snap) | You crumble into particles that drift away |
-| Smoke Bomb | A grey puff covers you and clears to an empty room |
-| Rage Quit | RGB split and scanlines, then an old-TV collapse to a dot |
-| Beam Me Up | Sparkle columns wipe you away, top to bottom |
-| Peace Out | You spin and shrink off into a corner, ending in a twinkle |
-| Random | One of the above, picked each time |
+Every effect has its own gesture, and all of them are always on: the gesture you make picks the exit. Space uses the effect chosen in the menu.
+
+| Effect | Gesture | What they see |
+|---|---|---|
+| Instant Transmission (Goku) | two fingers on your forehead | A wave warp and white streaks, then nothing |
+| Murder of Crows (Itachi) | two fingers together, pointing up, in front of your mouth | You break into black crows and feathers that scatter and fly off |
+| Dust (the Snap) | snap your fingers | You crumble into particles that drift away |
+| Smoke Bomb | make a fist, then throw it down and open your hand | A grey puff covers you and clears to an empty room |
+| Rage Quit | both hands up, open | RGB split and scanlines, then an old-TV collapse to a dot |
+| Beam Me Up | two fingers on your chest (the Star Trek badge) | Sparkle columns wipe you away, top to bottom |
+| Peace Out | V sign | You spin and shrink off into a corner, ending in a twinkle |
+| Random | Space or the menu only | One of the above, picked each time |
+
+Held gestures need half a second; the snap and the smoke-bomb throw fire as soon as the move is done.
 
 Every effect has its own sound. Only you animate; the room stays still.
 
@@ -77,13 +81,13 @@ On macOS, open OBS once and click **Start Virtual Camera**. macOS asks you to ap
 
 Open g2g, pick an effect, your camera (listed by name, e.g. *FaceTime HD Camera*; g2g's own OBS output is left out) and a mode, and press **START**. Then in Teams (or Zoom, or Meet): pick **OBS Virtual Camera** as your camera and set background effects to **None**. Don't pick your real webcam in the call too: on Windows only one app can use it at a time, and it has to be this one.
 
-The preview shows exactly what the call gets, plus your hand landmarks, the forehead zone, a hold bar, and **why the gesture isn't firing** ("ring not folded", "not on forehead", ...). None of the overlay reaches the call.
+The preview shows exactly what the call gets, plus your hand landmarks, the forehead zone, a hold bar, and **which gesture it sees** (or "no hand", "no gesture"). None of the overlay reaches the call.
 
 | Key | Does |
 |---|---|
-| gesture | vanish / come back |
-| Space | same, for when your hands are busy |
-| B | capture the empty room (5 s countdown, get out of the shot) |
+| gesture | vanish / come back, with that gesture's effect |
+| Space | same, with the menu's effect, for when your hands are busy |
+| B | capture the empty room (5 s countdown, get out of the shot). In "Real room" mode, do this first: nothing vanishes until g2g has seen the room without you |
 | N | next background (virtual background mode) |
 | Q | quit |
 
@@ -166,7 +170,9 @@ Every distance is relative to your face width, so it works whether you're leanin
 
 Once it fires, it **locks** until you drop your hand. Holding the pose doesn't strobe you in and out of existence. A single dropped tracking frame doesn't reset the countdown either, because MediaPipe blinks sometimes.
 
-Then the effect plays, 0.25 to 0.8 s depending on which one. Only you animate: the room stays put. While you're invisible the camera keeps watching, so the same gesture brings you back, with the same effect in reverse.
+Then the effect plays, 0.25 to 0.8 s depending on which one. Only you animate: the room stays put. While you're invisible the camera keeps watching, so any gesture brings you back, with the same effect in reverse.
+
+The Goku rules above are the template for the rest: Itachi's seal and the Beam Me Up badge are the same two-finger shape in front of your mouth or on your chest, the V sign is those fingers spread, and Rage Quit is both open hands above your eyes. The snap and the smoke bomb are movements: the thumb and middle fingertip touch and then the middle finger folds within 0.4 s, or a fist turns into an open hand lower down within 0.6 s. Every threshold is a named knob at the top of `g2g.py`.
 
 ## Credits
 
